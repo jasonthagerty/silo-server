@@ -21,6 +21,7 @@ const (
 	codecAC3  = "ac3"
 	codecEAC3 = "eac3"
 	codecDTS  = "dts"
+	codecAC4  = livetv.AudioAC4
 
 	// AudioBitrate is the AAC stereo bitrate, the one library playback uses
 	// for stereo (playback.ResolveAACOutputV3).
@@ -54,8 +55,8 @@ var transcodableVideo = map[string]bool{
 	"mpeg1video": true,
 }
 
-// Audio codecs the rendition's AAC is made from. AC-4 is refused by the
-// contract; an audio codec not listed here has not been tried and is refused
+// Audio codecs the rendition's AAC is made from. AC-4, the sound of ATSC 3.0,
+// needs the decoder silo-ffmpeg has. An audio codec not listed here has not been tried and is refused
 // too, rather than failing in FFmpeg after viewers joined.
 var decodableAudio = map[string]bool{
 	codecAAC:     true,
@@ -67,6 +68,7 @@ var decodableAudio = map[string]bool{
 	"mp3":        true,
 	"opus":       true,
 	codecDTS:     true,
+	codecAC4:     true,
 	"s302m":      true,
 	"pcm_bluray": true,
 }
@@ -101,7 +103,7 @@ const maxUnsafe = 512
 //   - audio is made AAC-LC stereo. The H.265 copy alone passes it on, when it
 //     is AAC-LC with one or two channels: the stream says LC, or its ADTS
 //     header names an LC core at 32 kHz or more (minCoreCopyRate). No audio
-//     gives a rendition without audio; AC-4 and audio codecs not listed are
+//     gives a rendition without audio; audio codecs not listed are
 //     unsupported.
 //
 // A copy reads what StreamInfo cannot say: whether the video can code

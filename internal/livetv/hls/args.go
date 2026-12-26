@@ -96,8 +96,9 @@ const dtsDeltaThreshold = 10
 // ffmpegArgs is the command line of one epoch. Its only input is standard
 // input. The numeric stream IDs come from the program map. A source
 // supplies no path or address. toneMap is the filter an HDR plan is tone
-// mapped with, "" for none, and run the epoch's number.
-func ffmpegArgs(plan livetv.RenditionPlan, enc Encoder, toneMap string, run int64, dir string) []string {
+// mapped with, "" for none, and run the epoch's number. sourceAudio is
+// the codec of the source's sound.
+func ffmpegArgs(plan livetv.RenditionPlan, sourceAudio string, enc Encoder, toneMap string, run int64, dir string) []string {
 	args := []string{"-hide_banner", "-nostats", "-loglevel", "error"}
 	transcode := !plan.VideoCopy
 	if transcode {
@@ -134,7 +135,7 @@ func ffmpegArgs(plan livetv.RenditionPlan, enc Encoder, toneMap string, run int6
 	default:
 		args = append(args, "-c:v", copyCodec)
 	}
-	args = appendAudio(args, plan)
+	args = appendAudio(args, plan, sourceAudio)
 	segment := copyCut
 	if transcode {
 		segment = transcodeTarget
@@ -245,7 +246,7 @@ func inputStream(pid uint16, fallback string) string {
 	return "0:i:" + strconv.Itoa(int(pid))
 }
 
-func appendAudio(args []string, plan livetv.RenditionPlan) []string {
+func appendAudio(args []string, plan livetv.RenditionPlan, sourceAudio string) []string {
 	switch {
 	case plan.AudioCodec == "":
 		return args
@@ -259,12 +260,18 @@ func appendAudio(args []string, plan livetv.RenditionPlan) []string {
 	if bitrate <= 0 {
 		bitrate = AudioBitrate
 	}
+	// A continuous sample clock, as library playback's AAC encodes.
+	resample := "aresample=async=1"
+	if sourceAudio == codecAC4 {
+		// At 29.97 frames a second its decoder gives 46034 Hz, for which
+		// FFmpeg would choose AAC at 44.1 kHz.
+		resample += ":osr=48000"
+	}
 	args = append(args,
 		"-c:a", "aac",
 		"-b:a", strconv.FormatInt(bitrate/1000, 10)+"k",
 		"-ac", strconv.Itoa(channels),
-		// A continuous sample clock, as library playback's AAC encodes.
-		"-af", "aresample=async=1",
+		"-af", resample,
 	)
 	if plan.VideoCopy {
 		// Audio is all the filtering a copy does; FFmpeg would otherwise

@@ -561,9 +561,9 @@ future change have no effect. FFmpeg selects the same packet identifiers
 | Progressive H.264, 8-bit 4:2:0, at most 1920 by 1088, with closed groups of pictures and suitable keyframe spacing | Copy video |
 | Other H.264, MPEG-1 or MPEG-2 video | Encode H.264, deinterlace flagged frames and fit oversized pictures within 1920 by 1080 |
 | Progressive HEVC, 8 or 10 bit 4:2:0, at most 4096 by 2304 | Copy video for players that declare it. Encode H.264 for the others, tone mapped to SDR when it is HDR10 or HLG |
-| Supported audio, including AAC, AC-3, E-AC-3, Opus and MP2 | Encode AAC-LC stereo at 192 kbit/s, so that a hole in the source's sound stops no player. HEVC that is copied keeps its AAC-LC with one or two channels |
+| Supported audio, including AAC, AC-3, E-AC-3, AC-4, Opus and MP2 | Encode AAC-LC stereo at 192 kbit/s, so that a hole in the source's sound stops no player. HEVC that is copied keeps its AAC-LC with one or two channels |
 | No audio track | Video only |
-| No video, AC-4 or an encrypted broadcast | Refuse playback |
+| No video or an encrypted broadcast | Refuse playback |
 
 An ATSC 1.0 station carrying interlaced MPEG-2 and AC-3 costs one video
 transcode regardless of its viewer count. Audio conversion alone costs no
@@ -577,8 +577,10 @@ A late join can miss the sequence header during the bounded probe. FFmpeg
 then scales using the decoded dimensions. The master playlist reports the
 size read from the epoch's first output segment.
 
-ATSC 3.0 channels with AC-4 audio remain unsupported, whatever their video. A
-tuner can flag a channel in the lineup. A refusal found while opening or
+ATSC 3.0 channels with AC-4 audio play unless they are encrypted. The decoder is
+silo-ffmpeg's; stock FFmpeg has none. AC-4 is brought to 48 kHz, because its decoder
+gives 46034 Hz at 29.97 frames a second. A tuner flags an encrypted channel in the
+lineup. A refusal found while opening or
 packaging a stream applies to the locator the server actually opened and lasts
 up to 24 hours. A change to the channel's address or declared codecs clears a
 previous playback verdict, and so does an administrator's refresh of the source.
@@ -1094,6 +1096,5 @@ with representative interlaced broadcast input.
 One shared rendition serves a channel, or two when some of its viewers get its
 HEVC as it came. Copying an entire MPEG-2 broadcast
 multiplex would use about 4.36 GB per half hour and requires device codec
-support. The common MPEG-2 tuner path transcodes to H.264. AC-4
-broadcast inputs remain unsupported. Measure CPU and scratch usage on the
+support. The common MPEG-2 tuner path transcodes to H.264. Measure CPU and scratch usage on the
 intended deployment before raising source or account limits.

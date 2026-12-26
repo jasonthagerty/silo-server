@@ -263,7 +263,7 @@ func (p *Router) Start(ctx context.Context, req livetv.PackageRequest) (livetv.R
 		var job Started
 		err = link.json(start, http.MethodPost, "/live/start", body, &job)
 		started := err == nil && validID.MatchString(job.ID)
-		if started && !job.HEVC && req.Info.VideoCodec == livetv.VideoHEVC {
+		if started && (!job.HEVC && req.Info.VideoCodec == livetv.VideoHEVC || !job.AC4 && req.Info.AudioCodec == livetv.AudioAC4) {
 			// Its lease would end the job too, but only after seconds of work.
 			_ = link.json(start, http.MethodDelete, "/live/"+job.ID, nil, nil)
 			started = false

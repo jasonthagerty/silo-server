@@ -107,6 +107,9 @@ const (
 // VideoHEVC is H.265 as FFmpeg and ClientCapabilities name it.
 const VideoHEVC = "hevc"
 
+// AudioAC4 is the sound of ATSC 3.0 as FFmpeg names it.
+const AudioAC4 = "ac4"
+
 // Output is the output the plan makes.
 func (p RenditionPlan) Output() Output {
 	if p.VideoCodec == VideoHEVC {
@@ -146,7 +149,7 @@ func (o Output) HasEpoch(epoch int64) bool { return (epoch > hevcEpochs) == (o =
 //   - audio is always made AAC-LC stereo, also from AAC-LC: the encoder fills
 //     the holes a source leaves in it, which stop a player.
 //
-// A stream no plan can package (AC-4 input, a codec the build cannot decode)
+// A stream no plan can package (a codec the build cannot decode)
 // is ErrUnsupportedSource.
 type Planner interface {
 	Plan(info StreamInfo) (RenditionPlan, error)

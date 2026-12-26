@@ -21,7 +21,7 @@ func TestFFmpegArgumentsNameNothingButThePipeAndTheEpoch(t *testing.T) {
 	}
 	for _, plan := range plans {
 		for _, backend := range []string{BackendNone, BackendNVENC, BackendQSV, BackendVAAPI, BackendVideoToolbox} {
-			args := ffmpegArgs(plan, Encoder{Backend: backend, Device: "/dev/dri/renderD129"}, "", 1, dir)
+			args := ffmpegArgs(plan, "", Encoder{Backend: backend, Device: "/dev/dri/renderD129"}, "", 1, dir)
 			inputs := 0
 			for i, arg := range args {
 				if arg == "-i" {
@@ -85,7 +85,7 @@ func TestHardwareUploadEncodesAddNoScalerAfterTheUpload(t *testing.T) {
 		{BackendNVENC, sized, false},
 		{BackendVideoToolbox, sized, false},
 	} {
-		args := ffmpegArgs(tc.plan, Encoder{Backend: tc.backend}, "", 1, dir)
+		args := ffmpegArgs(tc.plan, "", Encoder{Backend: tc.backend}, "", 1, dir)
 		at := slices.Index(args, "-noautoscale")
 		if (at >= 0) != tc.want {
 			t.Fatalf("%s %dx%d: -noautoscale present %t, want %t: %q", tc.backend, tc.plan.Width, tc.plan.Height, at >= 0, tc.want, args)
@@ -102,7 +102,7 @@ func TestHardwareUploadEncodesAddNoScalerAfterTheUpload(t *testing.T) {
 // that states no frame rate was then cut every 60 pictures: over the target of
 // two seconds at 24 a second, which fails the channel on every start.
 func TestNVENCForcesKeyframesSegmentsAreCutAt(t *testing.T) {
-	args := ffmpegArgs(livetv.RenditionPlan{VideoCodec: codecH264}, Encoder{Backend: BackendNVENC}, "", 1, t.TempDir())
+	args := ffmpegArgs(livetv.RenditionPlan{VideoCodec: codecH264}, "", Encoder{Backend: BackendNVENC}, "", 1, t.TempDir())
 	option := func(name string) string {
 		if at := slices.Index(args, name); at >= 0 {
 			return args[at+1]
@@ -122,7 +122,7 @@ func TestNVENCForcesKeyframesSegmentsAreCutAt(t *testing.T) {
 // while the decoder is told, ahead of the input, what it may leave out.
 func TestALightConversionSavesOnDecoding(t *testing.T) {
 	plan := livetv.RenditionPlan{VideoCodec: codecH264, Width: 1280, Height: 720, FrameRate: 25, Light: true, HalfRate: true}
-	args := ffmpegArgs(plan, Encoder{}, "", 1, t.TempDir())
+	args := ffmpegArgs(plan, "", Encoder{}, "", 1, t.TempDir())
 	decoder := strings.Join(args[:slices.Index(args, "-i")], " ")
 	for _, want := range []string{"-skip_frame noref", "-skip_loop_filter all", "-threads 4"} {
 		if !strings.Contains(decoder, want) {
@@ -131,7 +131,22 @@ func TestALightConversionSavesOnDecoding(t *testing.T) {
 	}
 	// Every picture is wanted at the full rate.
 	plan.HalfRate = false
-	if args := ffmpegArgs(plan, Encoder{}, "", 1, t.TempDir()); slices.Contains(args, "-skip_frame") {
+	if args := ffmpegArgs(plan, "", Encoder{}, "", 1, t.TempDir()); slices.Contains(args, "-skip_frame") {
 		t.Errorf("pictures are left out at the full rate: %v", args)
+	}
+}
+
+// AC-4 decodes at a rate AAC does not have, and FFmpeg left to itself makes it
+// 44.1 kHz. Other sound keeps the rate FFmpeg chooses.
+func TestAC4IsBroughtTo48kHz(t *testing.T) {
+	for codec, want := range map[string]string{codecAC4: "aresample=async=1:osr=48000", codecAC3: "aresample=async=1"} {
+		plan, err := NewPlanner().Plan(livetv.StreamInfo{VideoCodec: codecH264, AudioCodec: codec})
+		if err != nil {
+			t.Fatalf("%s: %v", codec, err)
+		}
+		args := ffmpegArgs(plan, codec, Encoder{}, "", 1, t.TempDir())
+		if at := slices.Index(args, "-af"); at < 0 || args[at+1] != want {
+			t.Errorf("%s: %q, want the filter %q", codec, args, want)
+		}
 	}
 }

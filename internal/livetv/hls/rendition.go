@@ -816,7 +816,7 @@ func (r *rendition) runEpoch(ep *epochState, reader livetv.RingReader, carry []b
 	// is the ring on standard input and the arguments name nothing but the
 	// epoch's own directory, so there is nothing for it to restrict today;
 	// it is the same process group launch underneath.
-	cmd := fspath.CommandContext(ectx, r.p.cfg.FFmpegPath(), ffmpegArgs(r.req.Plan, r.currentEncoder(), r.toneMap, ep.number, out)...)
+	cmd := fspath.CommandContext(ectx, r.p.cfg.FFmpegPath(), ffmpegArgs(r.req.Plan, r.req.Info.AudioCodec, r.currentEncoder(), r.toneMap, ep.number, out)...)
 	cmd.ExtraFiles = files
 	cmd.Stderr = stderr
 	stdin, err := cmd.StdinPipe()
@@ -1114,7 +1114,10 @@ func (r *rendition) feed(ctx context.Context, stdin io.WriteCloser, reader livet
 		}
 	}
 	gate := &keyGate{open: true}
-	if r.req.Plan.Output() == livetv.OutputHEVC {
+	switch {
+	case r.req.Info.VideoCodec == codecHEVC && r.req.Info.AudioCodec == codecAC4:
+		gate = newAC4Gate(r.req.Plan.Transcodes())
+	case r.req.Plan.Output() == livetv.OutputHEVC:
 		gate = newKeyGate()
 	}
 	if carry = gate.pass(carry); len(carry) > 0 {

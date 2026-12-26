@@ -105,7 +105,6 @@ func TestProbeRefusesWhatCannotBePlayed(t *testing.T) {
 		body []byte
 		want error
 	}{
-		"ac4":       {makeTS(tsStreamSpec{videoType: streamH264, audioType: streamPrivate, audioDesc: []byte{descExtension, 1, extensionAC4}, sps: spsProgressive720()}), livetv.ErrUnsupportedSource},
 		"encrypted": {makeTS(tsStreamSpec{videoType: streamH264, programDesc: []byte{descCA, 4, 0, 1, 0xE0, 0x20}, sps: spsProgressive720()}), livetv.ErrUnsupportedSource},
 		"scrambled": {scrambledStream(throughout), livetv.ErrUnsupportedSource},
 		// H.265 is read further for its header, but not while there is none.
@@ -247,15 +246,14 @@ func TestProbePicksAPlayableAudioTrack(t *testing.T) {
 	ac4 := []byte{descExtension, 1, extensionAC4}
 	p, err := probeStream(t.Context(), bytes.NewReader(makeTS(tsStreamSpec{videoType: streamH264, audioType: streamPrivate, audioDesc: ac4,
 		secondAudio: streamATSCAC3, sps: spsProgressive720()})))
-	var first *UnsupportedStreamError
-	if !errors.As(err, &first) || first.Audio != "ac4" {
-		t.Errorf("AC-4 then AC-3: %+v %v; want refused for the first track, which the packager plays", p.info, err)
+	if err != nil || p.info.AudioCodec != "ac4" {
+		t.Errorf("AC-4 then AC-3: %+v %v; want the first track, which the packager plays", p.info, err)
 	}
 	_, err = probeStream(t.Context(), bytes.NewReader(makeTS(tsStreamSpec{videoType: streamH264, audioType: streamPrivate, audioDesc: ac4,
-		sps: spsProgressive720()})))
+		programDesc: []byte{descCA, 4, 0, 1, 0xE0, 0x20}, sps: spsProgressive720()})))
 	var refused *UnsupportedStreamError
 	if !errors.As(err, &refused) || !errors.Is(err, livetv.ErrUnsupportedSource) || refused.Audio != "ac4" {
-		t.Errorf("AC-4 alone: %v", err)
+		t.Errorf("AC-4 on an encrypted channel: %v", err)
 	}
 }
 

@@ -322,8 +322,8 @@ func TestTunerLineup(t *testing.T) {
 	if c := byKey["2.1"]; c.KeyMethod != livetv.KeyTuner || c.Name != "KTWO" || c.VideoCodec != "mpeg2video" || c.AudioCodec != "ac3" || c.Unsupported != "" {
 		t.Errorf("2.1: %+v", c)
 	}
-	if byKey["6.1"].Unsupported != "unsupported_source" || byKey["7.1"].Unsupported != "unsupported_source" {
-		t.Errorf("an encrypted or unplayable channel is marked: %+v %+v", byKey["6.1"], byKey["7.1"])
+	if byKey["6.1"].Unsupported != "unsupported_source" || byKey["7.1"].Unsupported != "" || byKey["7.1"].AudioCodec != "ac4" {
+		t.Errorf("only the encrypted channel is marked, not the one with AC-4: %+v %+v", byKey["6.1"], byKey["7.1"])
 	}
 
 	// A lineup address the device names on another host is not followed.

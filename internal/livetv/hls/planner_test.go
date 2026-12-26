@@ -179,7 +179,13 @@ func TestPlannerMakesOneRenditionEveryClientPlays(t *testing.T) {
 				VideoBitrate: 8_000_000}, aacStereo),
 			reasons: []string{"video_codec_not_h264=hevc", "bit_depth=10", "hdr=hdr10", "audio_codec=eac3"},
 		},
-		{name: "AC-4", info: livetv.StreamInfo{VideoCodec: "h264", AudioCodec: "ac4"}, err: livetv.ErrUnsupportedSource},
+		{
+			name: "AC-4 is made AAC",
+			info: livetv.StreamInfo{VideoCodec: "h264", AudioCodec: "ac4", Width: 1280, Height: 720, BitDepth: 8, Chroma: livetv.Chroma420},
+			want: livetv.RenditionPlan{VideoCopy: true, VideoCodec: "h264", Width: 1280, Height: 720,
+				AudioCodec: "aac", AudioChannels: 2, AudioBitrate: AudioBitrate},
+			reasons: []string{"audio_codec=ac4"},
+		},
 		{name: "an audio codec never tried", info: livetv.StreamInfo{VideoCodec: "h264", AudioCodec: "truehd"}, err: livetv.ErrUnsupportedSource},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -214,6 +220,10 @@ func TestPlannerCopiesHEVC(t *testing.T) {
 	if codes := reasonCodes(reasons); !slices.Equal(codes, []string{"audio_codec=eac3"}) {
 		t.Errorf("reasons %q", codes)
 	}
+	nextGen := with(func(i *livetv.StreamInfo) { i.AudioCodec = "ac4" })
+	if plan, ok := p.PlanHEVC(nextGen); !ok || !plan.VideoCopy || plan.AudioCopy || plan.AudioCodec != "aac" {
+		t.Errorf("ATSC 3.0, H.265 with AC-4: %+v, %v", plan, ok)
+	}
 	for name, info := range map[string]livetv.StreamInfo{
 		"H.264":            with(func(i *livetv.StreamInfo) { i.VideoCodec = "h264" }),
 		"range extensions": with(func(i *livetv.StreamInfo) { i.VideoProfile = "4" }),
@@ -222,7 +232,7 @@ func TestPlannerCopiesHEVC(t *testing.T) {
 		"interlaced":       with(func(i *livetv.StreamInfo) { i.Interlaced = true }),
 		"4320p":            with(func(i *livetv.StreamInfo) { i.Width, i.Height = 7680, 4320 }),
 		"size not known":   with(func(i *livetv.StreamInfo) { i.Width, i.Height = 0, 0 }),
-		"AC-4":             with(func(i *livetv.StreamInfo) { i.AudioCodec = "ac4" }),
+		"TrueHD":           with(func(i *livetv.StreamInfo) { i.AudioCodec = "truehd" }),
 	} {
 		if _, ok := p.PlanHEVC(info); ok {
 			t.Errorf("%s is offered as a copy", name)

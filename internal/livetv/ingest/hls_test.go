@@ -1657,8 +1657,8 @@ func TestFeederDoesNotMarkAChannelOffTheAir(t *testing.T) {
 	stream := h264Stream(200)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
-		case r.URL.Path == "/ac4.ts":
-			_, _ = w.Write(makeTS(tsStreamSpec{videoType: streamH264, audioType: streamPrivate, audioDesc: []byte{descExtension, 1, extensionAC4}, sps: spsProgressive720()}))
+		case r.URL.Path == "/encrypted.ts":
+			_, _ = w.Write(makeTS(tsStreamSpec{videoType: streamH264, programDesc: []byte{descCA, 4, 0, 1, 0xE0, 0x20}, sps: spsProgressive720()}))
 		case r.URL.Path == "/hls/offline.m3u8":
 			w.Header().Set("Content-Type", "text/html")
 			_, _ = io.WriteString(w, "<html><body>This channel is off the air</body></html>")
@@ -1682,7 +1682,7 @@ func TestFeederDoesNotMarkAChannelOffTheAir(t *testing.T) {
 	}
 	if _, err := store.ApplyLineup(ctx, source.ID, source.ConfigGeneration, livetv.Lineup{Channels: []livetv.LineupChannel{
 		{Key: "a", Name: "One", Locator: livetv.NewSecret(srv.URL + "/live/1.ts")},
-		{Key: "b", Name: "Two", Locator: livetv.NewSecret(srv.URL + "/ac4.ts")},
+		{Key: "b", Name: "Two", Locator: livetv.NewSecret(srv.URL + "/encrypted.ts")},
 		{Key: "c", Name: "Three", Locator: livetv.NewSecret(srv.URL + "/hls/offline.m3u8")},
 		{Key: "d", Name: "Four", Locator: livetv.NewSecret(srv.URL + "/hls/clip.m3u8")}}}); err != nil {
 		t.Fatal(err)
