@@ -151,6 +151,7 @@ func TestFFmpegReadsOnForASoundItHasToSee(t *testing.T) {
 		{"AAC in ADTS", codecAAC, mpegts.ADTS, quickAnalysis},
 		{"AC-3", codecAC3, 0x81, quickAnalysis},
 		{"AAC in LATM", codecLATM, 0x11, fullAnalysis},
+		{"AC-4", codecAC4, 0x06, fullAnalysis},
 		{"AAC on a private stream", codecAAC, 0x06, fullAnalysis},
 	} {
 		info := picture
@@ -162,6 +163,21 @@ func TestFFmpegReadsOnForASoundItHasToSee(t *testing.T) {
 		args := ffmpegArgs(plan, info, Encoder{}, "", 1, t.TempDir())
 		if got := args[slices.Index(args, "-analyzeduration")+1]; got != tc.want {
 			t.Errorf("%s: FFmpeg reads %s microseconds, want %s", tc.name, got, tc.want)
+		}
+	}
+}
+
+// AC-4 decodes at a rate AAC does not have, and FFmpeg left to itself makes it
+// 44.1 kHz. Other sound keeps the rate FFmpeg chooses.
+func TestAC4IsBroughtTo48kHz(t *testing.T) {
+	for codec, want := range map[string]string{codecAC4: "aresample=async=1:osr=48000", codecAC3: "aresample=async=1"} {
+		plan, err := NewPlanner().Plan(livetv.StreamInfo{VideoCodec: codecH264, AudioCodec: codec})
+		if err != nil {
+			t.Fatalf("%s: %v", codec, err)
+		}
+		args := ffmpegArgs(plan, livetv.StreamInfo{AudioCodec: codec}, Encoder{}, "", 1, t.TempDir())
+		if at := slices.Index(args, "-af"); at < 0 || args[at+1] != want {
+			t.Errorf("%s: %q, want the filter %q", codec, args, want)
 		}
 	}
 }

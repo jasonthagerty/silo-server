@@ -130,7 +130,7 @@ func (s *Server) handleLiveStart(w http.ResponseWriter, r *http.Request) {
 		cancel()
 		job.ring.Close()
 		if errors.Is(err, livetv.ErrTooLargeToConvert) {
-			writeLiveJSON(w, worker.Started{HEVC: true, TooLarge: true})
+			writeLiveJSON(w, worker.Started{HEVC: true, AC4: true, TooLarge: true})
 			return
 		}
 		http.Error(w, "live packaging unavailable", http.StatusServiceUnavailable)
@@ -151,7 +151,7 @@ func (s *Server) handleLiveStart(w http.ResponseWriter, r *http.Request) {
 	}()
 
 	decision, _, _ := livetv.ReportOf(rendition)
-	writeLiveJSON(w, worker.Started{ID: rendition.ID(), Decision: decision, HEVC: true})
+	writeLiveJSON(w, worker.Started{ID: rendition.ID(), Decision: decision, HEVC: true, AC4: true})
 }
 
 func writeLiveJSON(w http.ResponseWriter, value any) {

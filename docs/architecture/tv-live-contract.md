@@ -752,9 +752,8 @@ gives the H.264 one, which every client plays without a conversion. An audio
 group needs a rendition in the selected variant. A master requiring a separate audio playlist is refused.
 
 A refused answer either says what the channel is or may pass. Only the first
-kind marks the channel for a day (`ErrUnsupportedSource`): AC-4, named
-by the program map or by every variant of a master, a program map that names a
-conditional access system, video that is scrambled for the whole megabyte the
+kind marks the channel for a day (`ErrUnsupportedSource`): AC-4 named by
+every variant of a master, a program map that names a conditional access system, video that is scrambled for the whole megabyte the
 probe reads, and a live playlist with fragmented MP4 or byte range segments, or
 with encryption other than identity AES-128. Everything else may be something
 else a minute later (`ErrStreamUnreadable`): a finished playlist, whatever is
@@ -842,9 +841,9 @@ planner decides the common output from the stream alone.
 | Progressive H.264 with verified 8 bit 4:2:0, at most 1920 by 1088 coded pixels, safe groups of pictures and suitable keyframes | Copy video. |
 | Other supported H.264, HEVC, MPEG-1 or MPEG-2 | Encode H.264. Deinterlace flagged frames with `bwdif` when required. Scale large or initially unknown dimensions to fit 1920 by 1080 with even dimensions and the original aspect ratio. Tone map HDR10 and HLG to SDR. |
 | 4K in HEVC (3840 wide or 2160 high, or more) that is converted | The same, but to fit 1280 by 720 (`reduced`). Above 30.5 pictures a second, or with no stated rate, every second one is dropped, and the captions with it. |
-| Any audio in `hls.decodableAudio`, including AAC, LATM, AC-3, E-AC-3 and Opus | Encode AAC-LC stereo at 192 kbit/s. AAC with one or two channels and LC profile, or ADTS with an LC core at 32 kHz or above, is copied in the HEVC output only (`audio_gaps`). |
+| Any audio in `hls.decodableAudio`, including AAC, LATM, AC-3, E-AC-3, AC-4 and Opus | Encode AAC-LC stereo at 192 kbit/s, from AC-4 at 48 kHz. AAC with one or two channels and LC profile, or ADTS with an LC core at 32 kHz or above, is copied in the HEVC output only (`audio_gaps`). |
 | Video without audio | A silent rendition until audio appears. |
-| No video, AC-4 or a codec outside the planner's supported set | `ErrUnsupportedSource`. |
+| No video or a codec outside the planner's supported set | `ErrUnsupportedSource`. |
 
 Only a video transcode counts as a conversion. The live owner keeps no slots
 for them, and nothing caps how many the server runs at once. The switch for
@@ -1020,6 +1019,13 @@ Neither kind of run counts as a restart, for the packager's limit of eight in tw
 minutes or the hub's of 20 in an hour. A channel with a loss every minute would
 otherwise end within the hour. The server's log has a line for each.
 
+With HEVC and AC-4, a run begins at a keyframe whose AC-4 I-frame was seen, or is
+still to come because the sound is behind the picture: AC-4 decodes only from one.
+After four seconds it takes a keyframe without, and a conversion begins anywhere
+after six. A source that sends sound ahead of its picture so costs a start, or a new
+run, up to that much more. At first the packager gives
+FFmpeg such sound in step with the picture (`hls/keygate.go`).
+
 A move to the other output is an epoch change to a player: its media playlist
 answers `410 tv_epoch_retired`, and the master names the new one. The epochs of
 the HEVC output are counted from 1,000,001, so an address of one output is
@@ -1164,7 +1170,7 @@ E-AC-3 or AC-3 at 16, 22.05, or 24 kHz). When sound comes back after a hole in a
 format (another sample rate or channel layout) and is encoded, one frame of silence in
 the new format goes ahead of it where the old sound or its silence ended, only if its
 first packet says the kind; this holds for AAC too, and a run copying sound gets none.
-Other sound, such as AAC in LATM or DTS, gets no silence. With any sound that gets no
+Other sound, such as AC-4, AAC in LATM or DTS, gets no silence. With any sound that gets no
 silence, the common output still has the faults above; in the HEVC output such a sound
 begins a new run when it is back after more than nine seconds, at most thirteen times
 in two minutes, losing what FFmpeg held back.

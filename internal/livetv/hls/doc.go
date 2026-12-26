@@ -147,8 +147,8 @@
 //     16 MiB without a program map, end the rendition with
 //     ErrPackagerFailed. So does a current program map without video. Either
 //     may pass, so the channel rests and is not marked unplayable.
-//   - AC-4, at the start or later, including behind a DVB private stream
-//     type: ErrUnsupportedSource.
+//   - Audio of a codec not in decodableAudio, at the start or later,
+//     including behind a DVB private stream type: ErrUnsupportedSource.
 //   - A change of the selected program, PIDs or codecs sends the current
 //     stream facts to the hub. The next plan starts from a keyframe under
 //     the new map. Tables announcing future changes are ignored.

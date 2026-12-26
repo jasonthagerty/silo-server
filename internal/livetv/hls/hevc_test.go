@@ -1352,6 +1352,94 @@ func TestTheKeyGateWaitsForAStreamAndNotForAClock(t *testing.T) {
 	}
 }
 
+// AC-4 is decoded from its own starts on, and a broadcast sends the one for a
+// keyframe well ahead of it. A run that begins at a keyframe without it has no
+// sound in its first segment, after which hls.js never plays any. FFmpeg is given
+// sound in step with the picture at first, however far ahead it was sent.
+func TestTheKeyGateOpensWithTheSoundOfItsPicture(t *testing.T) {
+	const second = pcrHz
+	program := slices.Concat(patPacket(), pmtPacket([]testStream{{ptype: 0x24, pid: testVideoPID},
+		{ptype: 0x06, pid: testAudioPID, desc: []byte{0x05, 4, 'A', 'C', '-', '4'}}}))
+	key := hevcAccessUnit(t, hevcTestVPS, hevcTestSPS, hevcTestPPS)
+	picture := func(at float64) []byte { return videoPES(int64(at*second), key) }
+	// The table of contents as two stations send it, wait_frames and all.
+	sound := func(at float64, start bool) []byte {
+		pts, toc := int64(at*second), []byte{0x80, 0x18, 0x18}
+		if start {
+			toc[2] |= 0x04
+		}
+		pes := []byte{0, 0, 1, 0xBD, 0, 0, 0x80, 0x80, 5, byte(0x21 | pts>>29&0x0E), byte(pts >> 22), byte(pts>>14 | 1), byte(pts >> 7), byte(pts<<1 | 1)}
+		return tsPacket(testAudioPID, true, nil, append(append(pes, 0xAC, 0x40, 0, 100), append(toc, 0, 0, 0)...))
+	}
+	early, own, next, later := sound(10.5, false), sound(10.98, true), sound(11.5, false), sound(11.98, true)
+	for name, tc := range map[string]struct {
+		in, want []byte
+	}{
+		"sent two seconds ahead": {
+			slices.Concat(program, early, picture(10), own, next, later, picture(11), picture(11.6), picture(12), picture(12.5), next),
+			slices.Concat(program, picture(11), own, picture(11.6), next, picture(12), later, picture(12.5), next),
+		},
+		"sent right behind": {
+			slices.Concat(program, picture(11), own, next, picture(12.5)),
+			slices.Concat(program, picture(11), own, picture(12.5), next),
+		},
+		"behind the picture, its start yet to come": {
+			slices.Concat(program, sound(10.8, false), picture(11), picture(11.1), own, next),
+			slices.Concat(program, picture(11), picture(11.1), own, next),
+		},
+		"the clock jumps back": {
+			slices.Concat(program, own, next, picture(11), picture(2), sound(2, true)),
+			slices.Concat(program, picture(11), own, picture(2), next, sound(2, true)),
+		},
+	} {
+		for _, size := range []int{188, 7 * 188, len(tc.in)} {
+			gate, got := newAC4Gate(false), []byte(nil)
+			for block := range slices.Chunk(tc.in, size) {
+				got = append(got, gate.pass(block)...)
+			}
+			if !bytes.Equal(got, tc.want) {
+				t.Errorf("%s, in blocks of %d: %d packets passed, want %d", name, size, len(got)/188, len(tc.want)/188)
+			}
+		}
+	}
+	// Sound that never says where it starts is not waited for long.
+	gate := newAC4Gate(false)
+	if out := gate.pass(slices.Concat(program, early, picture(10))); len(out) > 0 {
+		t.Error("opened without sound at once")
+	}
+	wait := func(g *keyGate, long time.Duration) {
+		for until := g.waited + long; g.waited <= until; {
+			g.overdue(g.last.Add(100 * time.Millisecond))
+		}
+	}
+	wait(gate, soundGateWait)
+	if got := gate.pass(slices.Concat(sound(11.5, false), picture(11))); !bytes.Equal(got, slices.Concat(program, picture(10), picture(11))) {
+		t.Errorf("%d packets passed after the wait", len(got)/188)
+	}
+	// After the wait a start further from the picture does. Sound held for a
+	// picture that stops is let go.
+	gate = newAC4Gate(false)
+	gate.pass(program)
+	wait(gate, soundGateWait)
+	if got := gate.pass(slices.Concat(later, picture(11))); !bytes.Equal(got, slices.Concat(program, picture(11))) {
+		t.Errorf("%d packets passed with sound to come", len(got)/188)
+	}
+	wait(gate, settleWait)
+	if got := gate.pass(next); !bytes.Equal(got, slices.Concat(later, next)) {
+		t.Errorf("%d packets of held sound passed", len(got)/188)
+	}
+	// A conversion can begin anywhere, and is not failed for want of a keyframe.
+	gate = newAC4Gate(true)
+	for range 200 {
+		if gate.overdue(gate.last.Add(100 * time.Millisecond)) {
+			t.Fatal("a conversion is overdue")
+		}
+	}
+	if !gate.open {
+		t.Error("a conversion still waits")
+	}
+}
+
 // HDR video is coded on another scale than SDR: converted as it is, it comes
 // out dull. A conversion that is tone mapped is clearly brighter where the
 // picture is bright.

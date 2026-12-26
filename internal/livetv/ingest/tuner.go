@@ -197,7 +197,7 @@ func tunerLineup(base *url.URL, entries []tunerChannel, addrs []netip.Addr) live
 			Locator:    livetv.NewSecret(address.String()),
 			VideoCodec: tunerCodec(e.VideoCodec), AudioCodec: tunerCodec(e.AudioCodec),
 		}
-		if e.DRM == 1 || channel.AudioCodec == codecAC4 {
+		if e.DRM == 1 {
 			channel.Unsupported = "unsupported_source"
 		}
 		lineup.Channels = append(lineup.Channels, channel)

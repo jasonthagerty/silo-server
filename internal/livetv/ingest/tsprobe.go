@@ -87,10 +87,9 @@ type probe struct {
 // video's sequence header.
 //
 // Only what the stream says of its channel is livetv.ErrUnsupportedSource,
-// for which the channel is marked: video or audio the server cannot take
-// (AC-4), a map that names a conditional access system, or video that
-// is scrambled for as long as the probe reads. A body that is a page or a
-// message (an HTML or XML page, a JSON answer, text) is errDocument. One
+// for which the channel is marked: a map that names a conditional access
+// system, or video that is scrambled for as long as the probe reads. A body
+// that is a page or a message (an HTML or XML page, a JSON answer, text) is errDocument. One
 // that is not a transport stream otherwise (a playlist, another format's
 // manifest, a media file), has no program map, or has one without video, is
 // livetv.ErrStreamUnreadable: a source sends such in a channel's place, for a
@@ -430,15 +429,16 @@ func (p *prober) packet(pkt []byte) error {
 		}
 		p.info = program.Update(p.info)
 		switch {
-		case program.Encrypted, p.info.AudioCodec == codecAC4:
+		case program.Encrypted:
 			return p.unsupported()
 		case p.info.VideoCodec == "":
 			return livetv.ErrStreamUnreadable
 		}
 		p.mapped = true
 		// Private AAC framing is not read. Its unknown layout and profile
-		// make the planner transcode it.
-		p.audioDone = p.info.AudioCodec == "" || (p.info.AudioCodec == codecAAC && p.info.AudioType != mpegts.ADTS)
+		// make the planner transcode it. AC-4 is always transcoded, and its
+		// header is not read either.
+		p.audioDone = p.info.AudioCodec == "" || p.info.AudioCodec == codecAC4 || (p.info.AudioCodec == codecAAC && p.info.AudioType != mpegts.ADTS)
 		p.mapOffset, p.waitsUntil = len(p.buf)-p.start, p.now().Add(probeH264Wait)
 		if end, ok := p.ctx.Deadline(); ok && end.Add(-probeReserve).Before(p.waitsUntil) {
 			p.waitsUntil = end.Add(-probeReserve)

@@ -29,6 +29,8 @@ type Started struct {
 	// starts a conversion of one all the same, and then calls the channel
 	// unsupported, for which the API would mark it.
 	HEVC bool
+	// AC4 says that the worker takes AC-4 sound, for the same reason.
+	AC4 bool
 	// TooLarge says, in place of a job, that the worker is too small to convert
 	// the channel (livetv.ErrTooLargeToConvert).
 	TooLarge bool

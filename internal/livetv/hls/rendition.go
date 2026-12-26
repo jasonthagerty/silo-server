@@ -1249,7 +1249,10 @@ func (r *rendition) feed(ctx context.Context, stdin io.WriteCloser, reader livet
 		}
 	}
 	gate := &keyGate{open: true}
-	if r.req.Plan.Output() == livetv.OutputHEVC {
+	switch {
+	case r.req.Info.VideoCodec == codecHEVC && r.req.Info.AudioCodec == codecAC4:
+		gate = newAC4Gate(r.req.Plan.Transcodes())
+	case r.req.Plan.Output() == livetv.OutputHEVC:
 		gate = newKeyGate()
 	}
 	if carry = gate.pass(carry); len(carry) > 0 {

@@ -282,22 +282,31 @@ func TestLiveRemoteHEVCCopy(t *testing.T) {
 	}
 }
 
-// A worker from before H.265 would start the conversion, then call the
+// A worker from before H.265 or AC-4 would start the conversion, then call the
 // channel unsupported, and the server would mark it for everyone. Its job is
 // ended and it is not used.
-func TestAWorkerThatCannotReadHEVCIsPassedOver(t *testing.T) {
+func TestAWorkerThatCannotReadTheChannelIsPassedOver(t *testing.T) {
+	hevc := livetv.StreamInfo{VideoCodec: livetv.VideoHEVC, Width: 1280, Height: 720, BitDepth: 8, Chroma: livetv.Chroma420}
+	nextGen := hevc
+	nextGen.AudioCodec = livetv.AudioAC4
+	t.Run("H.265", func(t *testing.T) { passedOver(t, "", hevc) })
+	t.Run("AC-4", func(t *testing.T) { passedOver(t, `,"HEVC":true`, nextGen) })
+}
+
+// passedOver starts info on a worker whose answer also has says.
+func passedOver(t *testing.T, says string, info livetv.StreamInfo) {
+	t.Helper()
 	stopped := make(chan string, 4)
 	old := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {
 		case http.MethodPost:
-			_, _ = io.WriteString(w, `{"ID":"old-job","Decision":{}}`)
+			_, _ = io.WriteString(w, `{"ID":"old-job","Decision":{}`+says+`}`)
 		case http.MethodDelete:
 			stopped <- r.URL.Path
 			w.WriteHeader(http.StatusNoContent)
 		}
 	}))
 	defer old.Close()
-	info := livetv.StreamInfo{VideoCodec: livetv.VideoHEVC, Width: 1280, Height: 720, BitDepth: 8, Chroma: livetv.Chroma420}
 	plan, err := hls.NewPlanner().Plan(info)
 	if err != nil {
 		t.Fatal(err)
