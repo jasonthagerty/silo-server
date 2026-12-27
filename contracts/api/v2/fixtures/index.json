@@ -5941,6 +5941,27 @@
       "body_file": "admin_tv_streams.json"
     },
     {
+      "name": "admin_tv_tuner_guide_checked",
+      "operation_id": "checkAdminTVTunerGuide",
+      "scenario": "A tuner whose own guide can be read now, with how many of its channels have listings.",
+      "request": {
+        "method": "POST",
+        "path": "/api/v2/admin/tv/sources/tuner/guide",
+        "headers": {
+          "Authorization": "Bearer tok-admin",
+          "X-Profile-Id": "p-primary"
+        },
+        "body": "{\"tuner\":{\"device_id\":\"10AB20CD\"}}"
+      },
+      "expected_status": 200,
+      "response_headers": {
+        "Content-Type": "application/json"
+      },
+      "response_media_type": "application/json",
+      "schema": "#/components/schemas/AdminTVTunerGuideCheckResult",
+      "body_file": "admin_tv_tuner_guide_checked.json"
+    },
+    {
       "name": "admin_tv_tuners_discovered",
       "operation_id": "discoverAdminTVTuners",
       "scenario": "A tuner found on the server's network, by device id and tuner count; no address.",

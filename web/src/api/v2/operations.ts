@@ -1052,6 +1052,7 @@ export const v2Operations = {
   "POST /api/v2/admin/tv/sources/lookup": "lookupAdminTVSourceAddress",
   "POST /api/v2/admin/tv/sources/test": "testAdminTVSourceDraft",
   "POST /api/v2/admin/tv/sources/tuner/discover": "discoverAdminTVTuners",
+  "POST /api/v2/admin/tv/sources/tuner/guide": "checkAdminTVTunerGuide",
   "POST /api/v2/admin/tv/sources/{source_id}/channels/switch": "switchAdminTVSourceChannels",
   "POST /api/v2/admin/tv/sources/{source_id}/groups/lookup": "lookupAdminTVSourceGroups",
   "POST /api/v2/admin/tv/sources/{source_id}/refresh": "refreshAdminTVSource",

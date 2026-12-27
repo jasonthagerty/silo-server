@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -119,7 +121,8 @@ func (a *Tuner) discover(ctx context.Context, client *http.Client, base *url.URL
 // as its own guide, from its discovery document. The key is a credential that
 // changes every few hours: it is read here alone, so no lineup, test result or
 // stored config can hold it. A device that gives none is
-// livetv.ErrUnsupportedSource.
+// livetv.ErrUnsupportedSource, and so is one that is no HDHomeRun
+// (hdhomerunID): the key a virtual tuner invents is sent nowhere.
 func (a *Tuner) DeviceAuth(ctx context.Context, config livetv.SourceConfig) (livetv.Secret, error) {
 	base, err := tunerBase(config)
 	if err != nil {
@@ -128,16 +131,35 @@ func (a *Tuner) DeviceAuth(ctx context.Context, config livetv.SourceConfig) (liv
 	c, _ := a.clients.get(livetv.SourceRef{}, tunerPolicy(base))
 	defer c.closeIdle()
 	var device struct {
+		DeviceID   string `json:"DeviceID"`
 		DeviceAuth string `json:"DeviceAuth"`
 	}
 	if err := a.readJSON(ctx, c.document, base.JoinPath("discover.json"), &device); err != nil {
 		return livetv.Secret{}, err
 	}
 	auth := livetv.NewSecret(strings.TrimSpace(device.DeviceAuth))
-	if auth.IsZero() {
-		return auth, livetv.ErrUnsupportedSource
+	if auth.IsZero() || !hdhomerunID(device.DeviceID) {
+		return livetv.Secret{}, livetv.ErrUnsupportedSource
 	}
 	return auth, nil
+}
+
+// hdhomerunID reports whether id is one SiliconDust gives a device: eight
+// hexadecimal digits whose checksum holds, as libhdhomerun's
+// hdhomerun_discover_validate_device_id computes it.
+func hdhomerunID(id string) bool {
+	n, err := strconv.ParseUint(id, 16, 32)
+	if err != nil || len(id) != 8 || n == 0 || n == math.MaxUint32 {
+		return false
+	}
+	// Every other digit, from the first, counts by this table.
+	table := [16]uint64{0xA, 0x5, 0xF, 0x6, 0x7, 0xC, 0x1, 0xB, 0x9, 0x2, 0x8, 0xD, 0x4, 0x3, 0xE, 0x0}
+	var sum uint64
+	for range 4 {
+		sum ^= table[n>>4&0xF] ^ n&0xF
+		n >>= 8
+	}
+	return sum == 0
 }
 
 // Lineup reads the device's lineup. It never opens a stream. The lineup is

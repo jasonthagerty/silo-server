@@ -57,6 +57,12 @@ func (a *Admin) TestSource(ctx context.Context, test livetv.SourceTest) (livetv.
 	return a.Adapter.Test(ctx, livetv.SourceRef{ID: test.SourceID}, config)
 }
 
+// CheckTunerGuide finds listings for every channel the source lists.
+func (a *Admin) CheckTunerGuide(ctx context.Context, test livetv.SourceTest) (livetv.TunerGuideCheck, error) {
+	result, err := a.TestSource(ctx, test)
+	return livetv.TunerGuideCheck{Available: result.OK, Channels: result.Channels, Matched: result.Channels}, err
+}
+
 func (a *Admin) RefreshSource(ctx context.Context, id string) (livetv.Job, error) {
 	return a.refreshSource(ctx, id, false)
 }

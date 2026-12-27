@@ -11,6 +11,7 @@ import (
 
 	"github.com/Silo-Server/silo-server/internal/auditmutation"
 	"github.com/Silo-Server/silo-server/internal/livetv"
+	"github.com/Silo-Server/silo-server/internal/livetv/epg"
 	"github.com/Silo-Server/silo-server/internal/livetv/ingest"
 	"github.com/Silo-Server/silo-server/internal/livetv/sourcestore"
 	"github.com/Silo-Server/silo-server/internal/taskmanager"
@@ -238,14 +239,8 @@ func (a *LiveSourceAdmin) TestSource(ctx context.Context, test livetv.SourceTest
 	if test.SourceID != "" {
 		return a.testStored(ctx, test.SourceID)
 	}
-	if test.Config == nil {
-		return livetv.TestResult{}, &livetv.FieldError{Field: string(test.Kind), Detail: "is required"}
-	}
-	draft := *test.Config
-	if err := a.resolveDevice(ctx, &draft, ""); err != nil {
-		return livetv.TestResult{}, err
-	}
-	if err := sourcestore.ValidateConfig(test.Kind, draft); err != nil {
+	draft, err := a.draftConfig(ctx, test)
+	if err != nil {
 		return livetv.TestResult{}, err
 	}
 	adapter, err := a.adapter(test.Kind)
@@ -253,6 +248,18 @@ func (a *LiveSourceAdmin) TestSource(ctx context.Context, test livetv.SourceTest
 		return livetv.TestResult{}, err
 	}
 	return adapter.Test(ctx, livetv.SourceRef{}, draft)
+}
+
+// draftConfig is a draft's config as it would be stored.
+func (a *LiveSourceAdmin) draftConfig(ctx context.Context, test livetv.SourceTest) (livetv.SourceConfig, error) {
+	if test.Config == nil {
+		return livetv.SourceConfig{}, &livetv.FieldError{Field: string(test.Kind), Detail: "is required"}
+	}
+	draft := *test.Config
+	if err := a.resolveDevice(ctx, &draft, ""); err != nil {
+		return livetv.SourceConfig{}, err
+	}
+	return draft, sourcestore.ValidateConfig(test.Kind, draft)
 }
 
 func (a *LiveSourceAdmin) testStored(ctx context.Context, id string) (livetv.TestResult, error) {
@@ -272,6 +279,68 @@ func (a *LiveSourceAdmin) testStored(ctx context.Context, id string) (livetv.Tes
 		return livetv.TestResult{}, err
 	}
 	return adapter.Test(ctx, livetv.SourceRef{ID: source.ID, ConfigGeneration: generation}, config)
+}
+
+// CheckTunerGuide is livetv.SourceAdmin.CheckTunerGuide. A stored source
+// restored without its address is a tuner that does not answer.
+func (a *LiveSourceAdmin) CheckTunerGuide(ctx context.Context, test livetv.SourceTest) (livetv.TunerGuideCheck, error) {
+	if a.parts.CheckTunerGuide == nil {
+		return livetv.TunerGuideCheck{}, livetv.ErrNotAvailable
+	}
+	if test.SourceID == "" {
+		draft, err := a.draftConfig(ctx, test)
+		if err != nil {
+			return livetv.TunerGuideCheck{}, err
+		}
+		return a.parts.CheckTunerGuide(ctx, draft)
+	}
+	source, err := a.store.GetPlaybackSource(ctx, test.SourceID)
+	if err != nil {
+		return livetv.TunerGuideCheck{}, err
+	}
+	if source.Kind != tv.SourceKindTuner {
+		return livetv.TunerGuideCheck{}, &livetv.FieldError{Field: "source_id", Detail: "names no tuner source"}
+	}
+	config, _, err := a.store.Config(ctx, source.ID)
+	if errors.Is(err, livetv.ErrNotFound) {
+		return livetv.TunerGuideCheck{}, nil
+	}
+	if err != nil {
+		return livetv.TunerGuideCheck{}, err
+	}
+	return a.parts.CheckTunerGuide(ctx, config)
+}
+
+// tunerGuideCheckTimeout bounds a check of a tuner's own guide, the wait for
+// another one included.
+const tunerGuideCheckTimeout = 45 * time.Second
+
+// CheckTunerGuide is livetv.Parts.CheckTunerGuide. Of a tuner that is no
+// HDHomeRun, gives no key or does not answer, no guide is known: nothing
+// outside the network is asked, and there is no failure to tell. A connection
+// test tells of a tuner that cannot be reached.
+func CheckTunerGuide(ctx context.Context, tuner *ingest.Tuner, guides *epg.Opener, config livetv.SourceConfig) (livetv.TunerGuideCheck, error) {
+	ctx, cancel := context.WithTimeout(ctx, tunerGuideCheckTimeout)
+	defer cancel()
+	auth, err := tuner.DeviceAuth(ctx, config)
+	if err != nil {
+		return livetv.TunerGuideCheck{}, nil
+	}
+	lineup, err := tuner.Lineup(ctx, livetv.SourceRef{}, config)
+	if err != nil {
+		return livetv.TunerGuideCheck{}, nil
+	}
+	matched, err := guides.CheckTunerGuide(ctx, auth, lineup.Channels)
+	if err != nil {
+		code := epg.FailureCode(err)
+		reason := code
+		if refusal, ok := errors.AsType[*epg.RefusedError](err); ok {
+			reason = refusal.Reason
+		}
+		slog.InfoContext(ctx, "a tuner's own guide could not be used and is not offered", "component", "tv", "failure", code, "reason", reason)
+		return livetv.TunerGuideCheck{Failure: code}, nil
+	}
+	return livetv.TunerGuideCheck{Available: true, Channels: len(lineup.Channels), Matched: matched}, nil
 }
 
 // RefreshSource queues a lineup refresh an administrator asked for and

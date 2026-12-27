@@ -9,14 +9,17 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -24,10 +27,13 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/Silo-Server/silo-server/internal/activitylog"
+	"github.com/Silo-Server/silo-server/internal/api/handlers"
 	"github.com/Silo-Server/silo-server/internal/auth"
 	"github.com/Silo-Server/silo-server/internal/clientip"
 	"github.com/Silo-Server/silo-server/internal/config"
 	"github.com/Silo-Server/silo-server/internal/livetv"
+	"github.com/Silo-Server/silo-server/internal/livetv/epg"
+	"github.com/Silo-Server/silo-server/internal/livetv/livetvtest"
 	"github.com/Silo-Server/silo-server/internal/secret"
 	"github.com/Silo-Server/silo-server/internal/tv"
 	"github.com/Silo-Server/silo-server/internal/userstore/pgstore"
@@ -525,6 +531,114 @@ func TestFailedOpenRevealsNoAddressDB(t *testing.T) {
 		r.leaks("the feed's error", fmt.Sprintf("%v %+v %#v", feedErr, feedErr, feedErr))
 	}
 	r.assertNoLeaks("")
+}
+
+// TestATunerGuideIsCheckedThroughTheRouterDB drives a tuner's own guide from
+// the check of a draft to its refreshes. Nothing outside is asked for a tuner
+// that is no HDHomeRun, has no key or does not answer, the first refresh after
+// a check makes no second download, and neither an answer nor a log line holds
+// the key.
+func TestATunerGuideIsCheckedThroughTheRouterDB(t *testing.T) {
+	r := newSourcesRouter(t, t.TempDir())
+	const key = "tuner-key-value"
+	hour := time.Now().UTC().Truncate(time.Hour)
+	var downloads atomic.Int32
+	guide := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		downloads.Add(1)
+		if req.URL.Query().Get("DeviceAuth") != key {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		_, _ = fmt.Fprintf(w, `<tv><channel id="US1"><display-name>5.1</display-name></channel><programme start="%s" stop="%s" channel="US1"><title>News</title></programme></tv>`,
+			hour.Format("20060102150405"), hour.Add(2*time.Hour).Format("20060102150405"))
+	}))
+	t.Cleanup(guide.Close)
+	r.core.GuideAdmin.(*handlers.TVLiveGuide).Refresher.(*epg.Refresher).Reader.(*epg.Opener).TunerGuideURL = guide.URL
+	var discovery atomic.Value
+	device := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		switch req.URL.Path {
+		case "/discover.json":
+			_, _ = io.WriteString(w, discovery.Load().(string))
+		case "/lineup.json":
+			_, _ = fmt.Fprintf(w, `[{"GuideNumber":"5.1","GuideName":"WAAA","URL":"%[1]s/v5.1"},{"GuideNumber":"7.1","GuideName":"WBBB","URL":"%[1]s/v7.1"}]`, "http://"+req.Host)
+		default:
+			http.NotFound(w, req)
+		}
+	}))
+	// A tuner may be this host, but never its loopback address.
+	own := livetv.OwnAddresses()
+	at := slices.IndexFunc(own, func(addr netip.Addr) bool { return addr.Is4() && addr.IsPrivate() })
+	if at < 0 {
+		t.Skip("this host has no private address to serve a tuner at")
+	}
+	listener, err := net.Listen("tcp", netip.AddrPortFrom(own[at], 0).String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = device.Listener.Close()
+	device.Listener = listener
+	device.Start()
+	t.Cleanup(device.Close)
+	livetvtest.AllowServers(t, guide)
+	tuner := map[string]any{"base_url": device.URL}
+	var answers strings.Builder
+	check := func(body map[string]any, want string) {
+		t.Helper()
+		status, raw, _ := r.do(http.MethodPost, "/sources/tuner/guide", "", body)
+		answers.Write(raw)
+		if status != http.StatusOK || strings.TrimSpace(string(raw)) != want {
+			t.Errorf("check of %v = %d %s; want %s", body, status, raw, want)
+		}
+	}
+
+	const nothing = `{"available":false,"channel_count":0,"matched_count":0}`
+	for _, says := range []string{
+		`{"DeviceID":"1F1C0001","DeviceAuth":"invented"}`, // no HDHomeRun's id
+		`{"DeviceID":"10500009"}`,
+		`{"DeviceID":"10500009","DeviceAuth":"invented","LineupURL":"` + device.URL + `/gone"}`,
+	} {
+		discovery.Store(says)
+		check(map[string]any{"tuner": tuner}, nothing)
+	}
+	check(map[string]any{"tuner": map[string]any{"base_url": device.URL + "/gone"}}, nothing)
+	if n := downloads.Load(); n != 0 {
+		t.Errorf("SiliconDust was asked %d times for a tuner without a guide of its own", n)
+	}
+	discovery.Store(`{"DeviceID":"10500009","DeviceAuth":"invented"}`)
+	check(map[string]any{"tuner": tuner}, `{"available":false,"failure":"denied","channel_count":0,"matched_count":0}`)
+
+	discovery.Store(`{"DeviceID":"10500009","DeviceAuth":"` + key + `"}`)
+	downloads.Store(0)
+	const available = `{"available":true,"channel_count":2,"matched_count":1}`
+	check(map[string]any{"tuner": tuner}, available)
+	var src, ownGuide sourceBody
+	r.must(http.StatusCreated, http.MethodPost, "/sources", "", map[string]any{"kind": "tuner", "name": r.prefix + "tuner", "tuner": tuner}, &src)
+	check(map[string]any{"source_id": src.ID}, available)
+	r.must(http.StatusCreated, http.MethodPost, "/guide-sources", "", map[string]any{"name": r.prefix + "guide", "tuner_source_id": src.ID}, &ownGuide)
+	t.Cleanup(func() {
+		_, _ = r.pool.Exec(context.Background(), `DELETE FROM tv_epg_sources WHERE id = $1`, ownGuide.ID)
+	})
+	for want := range int32(2) {
+		var job jobBody
+		r.must(http.StatusAccepted, http.MethodPost, "/guide-sources/"+ownGuide.ID+"/refresh", "", nil, &job)
+		if job = r.waitJob(job.ID); job.State != "succeeded" || downloads.Load() != want+1 {
+			t.Errorf("refresh %d after the check: %+v after %d downloads; want %d", want+1, job, downloads.Load(), want+1)
+		}
+	}
+
+	var list sourceBody
+	r.must(http.StatusCreated, http.MethodPost, "/sources", "", map[string]any{"kind": "playlist", "name": r.prefix + "list", "playlist": map[string]any{"file": "list.txt"}}, &list)
+	if status, raw, _ := r.do(http.MethodPost, "/sources/tuner/guide", "", map[string]any{"source_id": list.ID}); status != http.StatusUnprocessableEntity || !strings.Contains(string(raw), "source_id") {
+		t.Errorf("check of a playlist source = %d %s; want 422 at source_id", status, raw)
+	}
+	if !strings.Contains(r.logs.String(), "could not be used and is not offered") {
+		t.Error("the refused guide was not logged, so the log was not checked")
+	}
+	for where, said := range map[string]string{"an answer": answers.String() + r.jobs.String(), "the log": r.logs.String(), "the request log": r.requests.String()} {
+		if strings.Contains(said, key) || strings.Contains(said, "invented") {
+			t.Errorf("%s holds the tuner's key", where)
+		}
+	}
 }
 
 type discardBlocks struct{}

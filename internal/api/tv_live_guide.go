@@ -48,8 +48,11 @@ func buildLiveTVGuide(deps Dependencies, core *liveTV) error {
 		}
 		return tuner.DeviceAuth(ctx, config)
 	}
-	refresher := &epg.Refresher{Store: store, Publisher: publisher, Parser: &epg.Parser{},
-		Reader: &epg.Opener{ImportDir: os.Getenv(livetv.ImportDirEnv), TunerAuth: tunerAuth}, Logger: slog.Default()}
+	opener := &epg.Opener{ImportDir: os.Getenv(livetv.ImportDirEnv), TunerAuth: tunerAuth}
+	refresher := &epg.Refresher{Store: store, Publisher: publisher, Parser: &epg.Parser{}, Reader: opener, Logger: slog.Default()}
+	core.CheckTunerGuide = func(ctx context.Context, config livetv.SourceConfig) (livetv.TunerGuideCheck, error) {
+		return handlers.CheckTunerGuide(ctx, tuner, opener, config)
+	}
 	admin := &handlers.TVLiveGuide{Store: store, Refresher: refresher, Jobs: core.Jobs, Events: core.Events, Logger: slog.Default(),
 		Requests: core.GuideRequests}
 	core.GuideStore, core.GuidePublisher, core.GuideAdmin = store, publisher, admin

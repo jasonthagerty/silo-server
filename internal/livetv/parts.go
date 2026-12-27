@@ -48,6 +48,8 @@ type Parts struct {
 	// Guide.
 	GuideStore     GuideStore
 	GuidePublisher GuidePublisher
+	// CheckTunerGuide is SourceAdmin.CheckTunerGuide of a tuner's config.
+	CheckTunerGuide func(ctx context.Context, config SourceConfig) (TunerGuideCheck, error)
 
 	// History keeps a row for each live session once it ends, and
 	// HistoryReader reads them for the admin insights. The insights part

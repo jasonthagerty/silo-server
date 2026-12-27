@@ -1,3 +1,4 @@
+import { useQueries } from "@tanstack/react-query";
 import { CircleAlert } from "lucide-react";
 import { useId } from "react";
 
@@ -20,7 +21,13 @@ import { cn } from "@/lib/utils";
 
 import { TvFieldError } from "../tvPresentation";
 import { StoredOrigin, TunerGuide } from "./StoredAddress";
-import { emptyAddress, type AddressDraft, type AddressProblem } from "./liveLogic";
+import {
+  emptyAddress,
+  guideUnavailable,
+  type AddressDraft,
+  type AddressProblem,
+} from "./liveLogic";
+import { tunerGuideCheck } from "./liveQueries";
 
 // Examples shown in the empty fields; they are the same in every language.
 const FILE_EXAMPLE = { playlist: "lists/home.m3u", guide: "lists/guide.xml" };
@@ -64,6 +71,7 @@ export function AddressField({
   warning,
   what,
   disabled,
+  onBlur,
   inputId,
 }: {
   value: AddressDraft;
@@ -78,7 +86,7 @@ export function AddressField({
   tunerGuide?: string;
   /** Whether a file in the import folder can be named; a tuner takes an address only. */
   files?: boolean;
-  /** The tuner sources whose own guide can be chosen; without one the choice is not offered. */
+  /** The tuner sources whose own guide no source reads; the choice offers those that have one now. */
   tuners?: readonly { id: string; name: string }[];
   problem?: AddressProblem | null;
   /** The server's refusal of the address. */
@@ -88,9 +96,26 @@ export function AddressField({
   /** What the address is of, for the labels: a playlist source, a guide file, a tuner. */
   what: "playlist" | "guide" | "tuner";
   disabled?: boolean;
+  /** Told when the address field loses the focus. */
+  onBlur?: () => void;
   inputId: string;
 }) {
   const t = useT();
+  // Asked once an address is entered or replaced, not where one is only shown.
+  const checks = useQueries({
+    queries: (value.mode === "keep" ? [] : tuners).map((tuner) =>
+      tunerGuideCheck(`source ${tuner.id}`, { source_id: tuner.id }),
+    ),
+  });
+  // The tuner chosen stays, whatever a later answer says.
+  const guided = tuners.filter(
+    (tuner, index) =>
+      checks[index]?.data?.available || (value.mode === "tuner" && value.value === tuner.id),
+  );
+  const checking = checks.some((check) => check.isFetching);
+  // Not beside a tuner that can be chosen: the line would seem to be about it.
+  const unavailable =
+    guided.length === 0 && checks.some((check) => check.isSuccess && guideUnavailable(check.data));
   // A tuner has an address of its own kind and no file, so it uses neither.
   const kind = what === "guide" ? "guide" : "playlist";
   const name = useId();
@@ -170,7 +195,7 @@ export function AddressField({
       </legend>
       {files ? (
         <div className="flex flex-wrap gap-2">
-          {(tuners.length > 0
+          {(guided.length > 0
             ? (["url", "file", "tuner"] as const)
             : (["url", "file"] as const)
           ).map((mode) => (
@@ -189,7 +214,7 @@ export function AddressField({
                 className="sr-only"
                 checked={value.mode === mode}
                 onChange={() =>
-                  onChange({ ...value, mode, value: mode === "tuner" ? tuners[0]!.id : "" })
+                  onChange({ ...value, mode, value: mode === "tuner" ? guided[0]!.id : "" })
                 }
               />
               {t(
@@ -203,9 +228,18 @@ export function AddressField({
           ))}
         </div>
       ) : null}
+      {tuners.length > 0 ? (
+        <div role="status" className="text-muted-foreground min-h-5 text-sm">
+          {checking
+            ? t("web.admin.tv.live.new.tunerGuideChecking")
+            : unavailable
+              ? t("web.admin.tv.live.new.tunerGuideFailed")
+              : null}
+        </div>
+      ) : null}
       {value.mode === "tuner" ? (
         <div className="space-y-1.5">
-          {tuners.length > 1 ? (
+          {guided.length > 1 ? (
             <>
               <Label htmlFor={inputId}>{t("web.admin.tv.live.kind.tuner")}</Label>
               <Select value={value.value} onValueChange={(id) => onChange({ ...value, value: id })}>
@@ -213,7 +247,7 @@ export function AddressField({
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  {tuners.map((tuner) => (
+                  {guided.map((tuner) => (
                     <SelectItem key={tuner.id} value={tuner.id}>
                       <span dir="auto">{tuner.name}</span>
                     </SelectItem>
@@ -223,7 +257,7 @@ export function AddressField({
             </>
           ) : (
             <p className="text-sm">
-              {t("web.admin.tv.live.address.tunerGuide", { name: tuners[0]?.name ?? "" })}
+              {t("web.admin.tv.live.address.tunerGuide", { name: guided[0]?.name ?? "" })}
             </p>
           )}
           <TvFieldError id={errorId}>{refusal}</TvFieldError>
@@ -253,6 +287,7 @@ export function AddressField({
             aria-invalid={addressError || refusal ? true : undefined}
             aria-describedby={addressError || refusal ? errorId : undefined}
             onChange={(event) => onChange({ ...value, value: event.target.value })}
+            onBlur={onBlur}
           />
           <TvFieldError id={errorId}>{addressError ?? refusal}</TvFieldError>
           <div role="status">

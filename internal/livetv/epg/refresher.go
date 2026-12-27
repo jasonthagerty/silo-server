@@ -228,11 +228,7 @@ func (r *Refresher) refreshConfig(ctx context.Context, source livetv.GuideSource
 		// It is not read again for a lineup that moved meanwhile: that would
 		// be a second download.
 		again = true
-		numbers := newTunerNumbers(collect)
-		parser := &Parser{Limits: tunerGuideLimits}
-		if report.Stats, report.Skips, err = parser.ParseCounted(ctx, body, numbers); err == nil {
-			report.Stats.Channels, err = numbers.finish()
-		} else {
+		if report.Stats, report.Skips, err = readTunerGuide(ctx, body, collect); err != nil {
 			// One cut off partway did not come. One past a bound, or that is no
 			// guide, did.
 			code := FailureCode(err)

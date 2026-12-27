@@ -1,6 +1,7 @@
 package epg
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -40,6 +41,12 @@ type Opener struct {
 	TunerGuideURL string
 	// StallTimeout is DefaultStallTimeout when zero.
 	StallTimeout time.Duration
+
+	// checking lets one CheckTunerGuide run at a time, and kept, under mu, is
+	// what those that passed found.
+	checking sync.Mutex
+	mu       sync.Mutex
+	kept     []*keptGuide
 }
 
 // Open starts reading the document cfg names. The caller closes what it
@@ -64,8 +71,7 @@ func (o *Opener) Open(ctx context.Context, cfg livetv.GuideSourceConfig) (io.Rea
 }
 
 // openTunerGuide starts reading a tuner's own guide with the key the tuner
-// has now. The guide is fetched from a public address like any other; only
-// the key's read may reach the tuner on a private network.
+// has now, or the document a check downloaded with that key and kept.
 func (o *Opener) openTunerGuide(ctx context.Context, tunerSourceID string) (io.ReadCloser, error) {
 	if o.TunerAuth == nil {
 		return nil, livetv.ErrUpstreamUnavailable
@@ -73,7 +79,7 @@ func (o *Opener) openTunerGuide(ctx context.Context, tunerSourceID string) (io.R
 	auth, err := o.TunerAuth(ctx, tunerSourceID)
 	switch {
 	case errors.Is(err, livetv.ErrUnsupportedSource):
-		// The tuner answered and gave no key.
+		// The tuner answered, and is no HDHomeRun or gave no key.
 		return nil, livetv.ErrUpstreamDenied
 	case errors.Is(err, livetv.ErrBlockedAddress):
 		return nil, err
@@ -82,6 +88,16 @@ func (o *Opener) openTunerGuide(ctx context.Context, tunerSourceID string) (io.R
 		// guide was asked for, and it is tried again soon.
 		return nil, livetv.ErrUpstreamUnavailable
 	}
+	if document := o.takeTunerGuide(auth); document != nil {
+		return io.NopCloser(bytes.NewReader(document)), nil
+	}
+	return o.fetchTunerGuide(ctx, auth)
+}
+
+// fetchTunerGuide starts the download of the guide of the tuner with the key
+// auth. It is fetched from a public address like any other; only the key's
+// read may reach the tuner on a private network.
+func (o *Opener) fetchTunerGuide(ctx context.Context, auth livetv.Secret) (io.ReadCloser, error) {
 	address := o.TunerGuideURL
 	if address == "" {
 		address = tunerGuideURL

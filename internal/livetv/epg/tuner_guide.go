@@ -2,6 +2,7 @@ package epg
 
 import (
 	"context"
+	"io"
 	"regexp"
 	"slices"
 	"time"
@@ -29,6 +30,17 @@ func (s *Store) moveTunerRead(ctx context.Context, id string, generation int64, 
 		return livetv.ErrStale
 	}
 	return nil
+}
+
+// readTunerGuide parses a tuner's own guide into next by channel number
+// (tunerNumbers). The channels it counts are the numbers.
+func readTunerGuide(ctx context.Context, document io.Reader, next livetv.GuideSink) (livetv.GuideStats, map[SkipReason]int, error) {
+	numbers := newTunerNumbers(next)
+	stats, skips, err := (&Parser{Limits: tunerGuideLimits}).ParseCounted(ctx, document, numbers)
+	if err == nil {
+		stats.Channels, err = numbers.finish()
+	}
+	return stats, skips, err
 }
 
 // guideNumber is a channel's number as a tuner writes it: "5", "15.1".

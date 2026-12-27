@@ -7710,6 +7710,23 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/v2/admin/tv/sources/tuner/guide": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Check whether a tuner has a guide of its own that can be read now, before it is offered as a guide source (tuner_source_id). Only an HDHomeRun has one: the server asks the tuner for its device ID, whose checksum tells an HDHomeRun, and for its key. Any other tuner, one without a key and one that does not answer give available false without a failure, and nothing outside the network is asked. For an HDHomeRun the server downloads the guide from SiliconDust and reads it whole, as a refresh does; one that cannot be used gives available false with a failure code. It stores nothing and changes no source. The server remembers a check that passed for as long as the tuner keeps its key, at most 20 hours, and answers the next ones from it. It keeps the document in memory for ten minutes, for the guide's first refresh. It runs one check at a time, so an answer can take up to 45 seconds. The key is never returned. */
+    post: operations["checkAdminTVTunerGuide"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/v2/admin/tv/streams": {
     parameters: {
       query?: never;
@@ -34938,6 +34955,42 @@ export interface components {
       base_url?: string;
       /** @description A device discoverAdminTVTuners found; the server looks its address up itself */
       device_id?: string;
+    };
+    AdminTVTunerGuideCheck: {
+      /**
+       * @description A stored tuner source
+       * @example 1
+       */
+      source_id?: string;
+      /** @description A tuner before it is stored */
+      tuner?: components["schemas"]["AdminTVTunerConfig"];
+    };
+    AdminTVTunerGuideCheckResult: {
+      /** @description Whether a guide source with the tuner's tuner_source_id could be read now. False without a failure: the tuner has no guide of its own or did not answer */
+      available: boolean;
+      /**
+       * Format: int64
+       * @description Channels the tuner lists; 0 unless available
+       */
+      channel_count: number;
+      /**
+       * @description Why the guide cannot be read from SiliconDust now, as a refresh would record it. denied: SiliconDust refuses the tuner's key, and asking again usually does not help. no_channels: also a guide without a program for any channel of the tuner
+       * @enum {string}
+       */
+      failure?:
+        | "unreachable"
+        | "timed_out"
+        | "download_timed_out"
+        | "denied"
+        | "blocked_address"
+        | "unsupported_format"
+        | "too_large"
+        | "no_channels";
+      /**
+       * Format: int64
+       * @description Those of channel_count the guide has a program for that has not ended
+       */
+      matched_count: number;
     };
     AdminUnmatchedFile: {
       container: string;
@@ -126866,6 +126919,161 @@ export interface operations {
       };
       /** @description Not Acceptable */
       406: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Unprocessable Entity */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Too Many Requests */
+      429: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Internal Server Error */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Not Implemented */
+      501: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Service Unavailable */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+    };
+  };
+  checkAdminTVTunerGuide: {
+    parameters: {
+      query?: never;
+      header?: {
+        /** @description Optional. When present, it must name the authenticated account's primary profile; an absent header is accepted. */
+        "X-Profile-Id"?: string;
+        /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
+        "X-Profile-Token"?: string;
+      };
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["AdminTVTunerGuideCheck"];
+      };
+    };
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["AdminTVTunerGuideCheckResult"];
+        };
+      };
+      /** @description Bad Request */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Unauthorized */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Forbidden */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Not Found */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Not Acceptable */
+      406: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Request Timeout */
+      408: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Conflict */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Request Entity Too Large */
+      413: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Unsupported Media Type */
+      415: {
         headers: {
           [name: string]: unknown;
         };

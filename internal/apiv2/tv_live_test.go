@@ -230,8 +230,8 @@ func TestLiveOperationsAnswerNotAvailable(t *testing.T) {
 	deps.TV, deps.AdminTV = fakeTV{settings: settings}, newFakeAdminTV()
 	h := newTestHandler(t, deps)
 	ops := liveOperations()
-	if len(ops) != 34 {
-		t.Fatalf("%d live operations are declared, want 34: 4 for a viewer's session, 15 for sources, 9 for guide sources and mapping, a job, the stream list, the live history and its summary, and how channels play with the delay set for one", len(ops))
+	if len(ops) != 35 {
+		t.Fatalf("%d live operations are declared, want 35: 4 for a viewer's session, 16 for sources, 9 for guide sources and mapping, a job, the stream list, the live history and its summary, and how channels play with the delay set for one", len(ops))
 	}
 	for _, op := range ops {
 		path := strings.NewReplacer("{channel_id}", "ch-1", "{session_id}", "s1", "{source_id}", "src-1", "{guide_source_id}", "g1", "{job_id}", "j1").Replace(op.Path)
@@ -381,6 +381,9 @@ func TestAdminTVSourceRoutes(t *testing.T) {
 		if name != "a tuner unnamed" && name != "tuner and playlist" {
 			requireProblem(t, send(http.MethodPatch, path, strings.Replace(body, `"kind":"playlist","name":"x",`, "", 1), with(actingRequestAdmin, "If-Match", updated.ETag)), TypeValidationFailed)
 		}
+	}
+	for _, body := range []string{`{}`, `{"source_id":"source-1","tuner":{"device_id":"10AB20CD"}}`, `{"tuner":{}}`} {
+		requireProblem(t, send(http.MethodPost, "/sources/tuner/guide", body, actingRequestAdmin), TypeValidationFailed)
 	}
 	// An edit that names no address keeps the stored one, headers included.
 	if kept, _, err := admin.Config(t.Context(), string(source.ID)); err != nil || kept.Playlist == nil || kept.Playlist.Location.URL.Reveal() != liveTestAddress || kept.Playlist.Headers["Authorization"].Reveal() != "Bearer token-5" {
@@ -1141,6 +1144,19 @@ type oneTVLive struct {
 
 func (f oneTVLive) TVLiveSession(context.Context, access.Scope, string) (livetv.Session, error) {
 	return f.session, nil
+}
+
+// tvTunerGuideFixtureCases is the check of a tuner's own guide. It comes last,
+// so it renumbers no other case.
+func tvTunerGuideFixtureCases() []fixtureCase {
+	return []fixtureCase{{name: "admin_tv_tuner_guide_checked", operationID: "checkAdminTVTunerGuide", method: http.MethodPost, path: Prefix + "/admin/tv/sources/tuner/guide",
+		headers: actingRequestAdmin, body: `{"tuner":{"device_id":"10AB20CD"}}`,
+		scenario: "A tuner whose own guide can be read now, with how many of its channels have listings.",
+		status:   http.StatusOK, assertHeaders: []string{"Content-Type"}, schema: "#/components/schemas/AdminTVTunerGuideCheckResult",
+		deps: func(_ *testing.T, deps *Dependencies) {
+			deps.AdminTVSources = livetvfake.NewAdmin(&livetvfake.Adapter{SourceKind: tv.SourceKindTuner,
+				Channels: []livetv.LineupChannel{{Key: "num:1", KeyMethod: livetv.KeyNumber, Name: "One", Number: "1"}}})
+		}}}
 }
 
 // someHomeRows answers rows as a profile's On Now rows.

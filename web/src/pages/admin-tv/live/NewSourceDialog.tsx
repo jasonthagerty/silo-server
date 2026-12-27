@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Loader2 } from "lucide-react";
 
 import { tvFieldErrors } from "@/api/v2/adminTv";
@@ -12,6 +12,7 @@ import {
   testAdminTvSourceDraft,
   type AdminTvSourceTest,
   type AdminTvSourceTestResult,
+  type AdminTvTunerConfig,
 } from "@/api/v2/adminTvLive";
 import { readableErrorText } from "@/api/v2/request";
 import { Button } from "@/components/ui/button";
@@ -27,8 +28,10 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useT } from "@/i18n";
+import { formatCount } from "@/lib/numberFormat";
 import { TOUCH_TARGETS } from "@/lib/touchTargets";
 import { cn } from "@/lib/utils";
+import { randomUUID } from "@/lib/uuid";
 
 import { TvFieldError } from "../tvPresentation";
 import { useSingleFlight } from "../useGuardedEditor";
@@ -38,11 +41,17 @@ import {
   addressProblem,
   emptyAddress,
   guideTuners,
+  guideUnavailable,
   sourceOfFile,
   streamLimitOf,
   type AddressProblem,
 } from "./liveLogic";
-import { adminTvLiveKeys, useAdminTvGuideSources, useAdminTvSources } from "./liveQueries";
+import {
+  adminTvLiveKeys,
+  tunerGuideCheck,
+  useAdminTvGuideSources,
+  useAdminTvSources,
+} from "./liveQueries";
 import { ADDRESS_FIELD, addressRefusal, counted } from "./liveText";
 import { TestResult } from "./RefreshPanel";
 import type { AnySource } from "./sourceHealth";
@@ -87,7 +96,7 @@ function useSourceAt(of: "source" | "guide", url: string): string | undefined {
  * tried before it is stored. What is added is on from the start; the channels
  * of a source start off. A guide is offered once a source was added, so that
  * its channels can be picked by whether they have listings; a tuner's own guide
- * can be added along with the tuner.
+ * can be added along with the tuner, once the server could read it.
  */
 export function NewSourceDialog({
   initialKind,
@@ -110,6 +119,8 @@ export function NewSourceDialog({
   const [problem, setProblem] = useState<AddressProblem | null>(null);
   // A tuner found on the network, or "manual" for one named by its address.
   const [device, setDevice] = useState<string>("");
+  // The tuner asked for a guide of its own, by its name in the cache.
+  const [guideOf, setGuideOf] = useState<{ key: string; tuner: AdminTvTunerConfig } | null>(null);
   const [ownGuide, setOwnGuide] = useState(false);
   const [limit, setLimit] = useState("1");
   const [limitError, setLimitError] = useState(false);
@@ -117,6 +128,7 @@ export function NewSourceDialog({
   const [error, setError] = useState("");
   const [refusals, setRefusals] = useState<Record<string, string>>({});
   const work = useSingleFlight();
+  const queries = useQueryClient();
   const [working, setWorking] = useState<"test" | "create" | null>(null);
   const kindName = useId();
   const deviceName = useId();
@@ -142,12 +154,21 @@ export function NewSourceDialog({
     refetchOnWindowFocus: false,
   });
   const found = tuners.data ?? [];
+  const guideCheck = useQuery({
+    ...tunerGuideCheck(guideOf?.key ?? "", { tuner: guideOf?.tuner }),
+    enabled: guideOf !== null,
+  });
+  const guideAnswer = guideCheck.isSuccess && !guideCheck.isFetching ? guideCheck.data : undefined;
+  const guideFound = guideAnswer?.available ? guideAnswer : undefined;
+  // A tick counts only while its box is shown.
+  const withGuide = ownGuide && Boolean(guideFound);
   const manual = kind === "tuner" && device === "manual";
   const needsAddress = kind !== "tuner" || manual;
 
   const sources = useAdminTvSources().data ?? [];
-  const guides = useAdminTvGuideSources().data ?? [];
-  const tunersToGuide: { id: string; name: string }[] = guideTuners(sources, guides);
+  const guideList = useAdminTvGuideSources().data;
+  const guides = guideList ?? [];
+  const tunersToGuide: { id: string; name: string }[] = guideTuners(sources, guideList);
   // The tuner just added may not be in the list read before it.
   if (added?.kind === "tuner" && !tunersToGuide.some((tuner) => tuner.id === added.id))
     tunersToGuide.unshift(added);
@@ -163,7 +184,20 @@ export function NewSourceDialog({
     : undefined;
   const leave = () => (added ? onCreated(added.kind, added.id) : onClose());
 
+  /** Asks once whether a tuner has a guide of its own. */
+  function checkGuide(tuner: AdminTvTunerConfig) {
+    if (guideOf?.tuner.device_id === tuner.device_id && guideOf?.tuner.base_url === tuner.base_url)
+      return;
+    setGuideOf({ key: tuner.device_id ? `device ${tuner.device_id}` : randomUUID(), tuner });
+  }
+
+  function dropGuide() {
+    setGuideOf(null);
+    setOwnGuide(false);
+  }
+
   function reset(next: Partial<{ kind: NewSourceKind }>) {
+    dropGuide();
     setTested(null);
     setError("");
     setRefusals({});
@@ -221,7 +255,14 @@ export function NewSourceDialog({
       if (!body) return;
       setWorking("test");
       try {
-        setTested(await testAdminTvSourceDraft(body));
+        const result = await testAdminTvSourceDraft(body);
+        setTested(result);
+        if (result.ok && body.tuner) {
+          // It answers now; it may not have when it was asked for its guide.
+          if (guideOf)
+            void queries.prefetchQuery(tunerGuideCheck(guideOf.key, { tuner: guideOf.tuner }));
+          else checkGuide(body.tuner);
+        }
       } catch (err) {
         fail(err);
       } finally {
@@ -256,7 +297,7 @@ export function NewSourceDialog({
           });
           let guideFailure: unknown;
           // Before its channels load: new channels ask for the guides there are.
-          if (kind === "tuner" && ownGuide)
+          if (withGuide)
             await createAdminTvGuideSource({
               name: name.trim(),
               enabled: true,
@@ -266,7 +307,7 @@ export function NewSourceDialog({
             });
           // Its channels load while a guide is offered; its page follows the same refresh.
           void refreshAdminTvSource(created.id).catch(() => undefined);
-          if (kind === "tuner" && ownGuide && !guideFailure) return onCreated(kind, created.id);
+          if (withGuide && !guideFailure) return onCreated(kind, created.id);
           setAdded({ kind, id: created.id, name: created.name });
           reset({ kind: "guide" });
           if (guideFailure) {
@@ -400,6 +441,7 @@ export function NewSourceDialog({
                         onChange={() => {
                           reset({});
                           setDevice(tuner.device_id);
+                          checkGuide({ device_id: tuner.device_id });
                           if (!name.trim()) setName(tuner.model ?? "");
                         }}
                       />
@@ -472,6 +514,7 @@ export function NewSourceDialog({
               <AddressField
                 value={address}
                 onChange={(next) => {
+                  dropGuide();
                   setProblem(null);
                   setTested(null);
                   if (refusedAddress) {
@@ -490,6 +533,11 @@ export function NewSourceDialog({
                 what={kind}
                 problem={problem}
                 refusal={refusedAddress}
+                // Not while it is typed: the server would reach for half an address.
+                onBlur={() => {
+                  if (manual && !addressProblem(address))
+                    checkGuide({ base_url: address.value.trim() });
+                }}
                 inputId={addressId}
                 // Said, never refused: a provider can have two lists at one address.
                 warning={
@@ -501,20 +549,38 @@ export function NewSourceDialog({
             ) : null}
 
             {kind === "tuner" ? (
-              <div className="flex items-start gap-2.5">
-                <Checkbox
-                  id={ownGuideId}
-                  className="mt-0.5"
-                  checked={ownGuide}
-                  aria-describedby={`${ownGuideId}-help`}
-                  onCheckedChange={(checked) => setOwnGuide(checked === true)}
-                />
-                <div className="min-w-0 space-y-1">
-                  <Label htmlFor={ownGuideId}>{t("web.admin.tv.live.new.tunerGuide")}</Label>
-                  <p id={`${ownGuideId}-help`} className="text-muted-foreground text-xs">
-                    {t("web.admin.tv.live.address.tunerGuideHelp")}
-                  </p>
+              <div className="space-y-3">
+                {/* As high when empty: leaving the address field starts a check, and
+                    a button pressed for that must stay under the pointer. */}
+                <div role="status" className="text-muted-foreground min-h-5 text-sm">
+                  {guideCheck.isFetching
+                    ? t("web.admin.tv.live.new.tunerGuideChecking")
+                    : guideUnavailable(guideAnswer)
+                      ? t("web.admin.tv.live.new.tunerGuideFailed")
+                      : guideFound
+                        ? t("web.admin.tv.live.new.tunerGuideFound", {
+                            ...counted(guideFound.channel_count),
+                            matched_text: formatCount(guideFound.matched_count),
+                          })
+                        : null}
                 </div>
+                {guideFound ? (
+                  <div className="flex items-start gap-2.5">
+                    <Checkbox
+                      id={ownGuideId}
+                      className="mt-0.5"
+                      checked={ownGuide}
+                      aria-describedby={`${ownGuideId}-help`}
+                      onCheckedChange={(checked) => setOwnGuide(checked === true)}
+                    />
+                    <div className="min-w-0 space-y-1">
+                      <Label htmlFor={ownGuideId}>{t("web.admin.tv.live.new.tunerGuide")}</Label>
+                      <p id={`${ownGuideId}-help`} className="text-muted-foreground text-xs">
+                        {t("web.admin.tv.live.address.tunerGuideHelp")}
+                      </p>
+                    </div>
+                  </div>
+                ) : null}
               </div>
             ) : null}
 

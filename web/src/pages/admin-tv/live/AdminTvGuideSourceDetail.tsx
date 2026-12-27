@@ -122,7 +122,7 @@ function GuideSourceEditor({ initial }: { initial: Guarded<AdminTvGuideSource> }
   // The status follows the server; the form keeps the record it was opened with.
   const guides = useAdminTvGuideSources().data;
   const health = latestHealth(source, guides);
-  const tuners = guideTuners(useAdminTvSources().data ?? [], guides ?? [], source.id);
+  const tuners = guideTuners(useAdminTvSources().data ?? [], guides);
   useDocumentTitle(source.name);
 
   const [details, setDetails] = useState(() => guideSourceDetailsOf(source));

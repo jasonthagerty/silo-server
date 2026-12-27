@@ -1896,6 +1896,7 @@ server, except the preview.
 | `getAdminTVSource`, `updateAdminTVSource`, `deleteAdminTVSource` | GET, PATCH, DELETE `/api/v2/admin/tv/sources/{source_id}` |
 | `testAdminTVSourceDraft`, `testAdminTVSource` | POST `/api/v2/admin/tv/sources/test`, `/api/v2/admin/tv/sources/{source_id}/test` |
 | `discoverAdminTVTuners` | POST `/api/v2/admin/tv/sources/tuner/discover` |
+| `checkAdminTVTunerGuide` | POST `/api/v2/admin/tv/sources/tuner/guide` |
 | `refreshAdminTVSource` | POST `/api/v2/admin/tv/sources/{source_id}/refresh` |
 | `getAdminTVSourceRemovalDue` | GET `/api/v2/admin/tv/sources/{source_id}/removal-due` |
 | `listAdminTVSourceChannels`, `switchAdminTVSourceChannels` | GET `/api/v2/admin/tv/sources/{source_id}/channels`, POST `.../channels/switch` |
@@ -2795,6 +2796,30 @@ source again, and restoring a backup each let the server read at once too. The
 first read follows as soon as the guide source is on and its tuner has
 channels. While the tuner source is off or has no channels, or once it was
 deleted, only a manual refresh reads the guide.
+
+Only an HDHomeRun has a guide of its own. The server tells one by its device ID,
+whose checksum must hold, and by the key it gives, and never asks SiliconDust
+about any other tuner. Before you offer `tuner_source_id` for a tuner, send
+`checkAdminTVTunerGuide` either `source_id`, a stored tuner source, or `tuner`,
+the configuration a source would be created with. The answer is `200`:
+
+- `available: true`: the guide can be read. `channel_count` is how many
+  channels the tuner lists, and `matched_count` how many of them the guide has
+  a current or upcoming program for.
+- `available: false` without `failure`: the tuner has no guide of its own or did
+  not answer. The connection test says which.
+- `available: false` with `failure`: the guide cannot be read from SiliconDust
+  now, for the reason a refresh would record. After `denied`, asking again
+  usually does not help: SiliconDust refuses the tuner's key.
+
+For an HDHomeRun, the server sends the tuner's key to SiliconDust and downloads
+the guide, which can take up to 45 seconds. It remembers a check that passed
+until the tuner changes its key, about every eight hours, and answers the next
+ones from it. It keeps the document in memory for ten minutes, for the guide's
+first refresh. Ask when a form offers the guide and not each time a page is
+shown, and not for a tuner that has a guide source: that downloads its guide
+once more. A `source_id` of a source that is no tuner answers `422`, an unknown
+one `404`, and a `tuner.device_id` another source has `409`.
 
 Such a guide is matched by itself to its tuner's channels alone, and stores
 their listings while they are off, so a channel turned on shows them at once. A

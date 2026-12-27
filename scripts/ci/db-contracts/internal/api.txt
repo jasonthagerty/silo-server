@@ -25,6 +25,7 @@
 # the routes end to end, and the redaction gate for source addresses.
 ./internal/api TestALiveChannelPlaysFromItsSourceThroughTheRouterDB
 ./internal/api TestARefusedSourceAddressIsAFinalAnswerThroughTheRouterDB
+./internal/api TestATunerGuideIsCheckedThroughTheRouterDB
 ./internal/api TestAdminTVSourceEnableAndDeleteDB
 ./internal/api TestAdminTVSourceRoutesEndToEndDB
 ./internal/api TestFailedFetchRevealsNoAddressDB

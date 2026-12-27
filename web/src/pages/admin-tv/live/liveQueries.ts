@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import {
   keepPreviousData,
+  queryOptions,
   useInfiniteQuery,
   useQuery,
   useQueryClient,
@@ -9,6 +10,7 @@ import {
 import { captureProfileRequestContext } from "@/api/client";
 import { adminTvScope, captureAdminTvAuthority } from "@/api/v2/adminTv";
 import {
+  checkAdminTvTunerGuide,
   getAdminTvJob,
   getAdminTvPerformance,
   listAdminTvGuideChannels,
@@ -21,6 +23,7 @@ import {
   type AdminTvSourceChannel,
   type AdminTvSourceChannelQuery,
   type AdminTvStreams,
+  type AdminTvTunerGuideCheck,
 } from "@/api/v2/adminTvLive";
 import { adminTvKeys, useAdminTvSettings } from "@/hooks/queries/admin/tv";
 export { useAdminTvSources } from "@/hooks/queries/admin/tv";
@@ -48,9 +51,32 @@ export const adminTvLiveKeys = {
   // Not under the TV lists' key: a write marks those stale, and must not
   // send another search of the server's network.
   discoveredTuners: (scope = adminTvScope()) => ["admin", "tvDiscoveredTuners", scope] as const,
+  // As above: a write must not send another download.
+  tunerGuide: (tuner: string, scope = adminTvScope()) =>
+    ["admin", "tvTunerGuide", scope, tuner] as const,
   performance: (scope = adminTvScope()) =>
     [...adminTvKeys.all(scope), "live", "performance"] as const,
 };
+
+// The server keeps the guide it downloaded for ten minutes.
+const TUNER_GUIDE_KEPT_MS = 9 * 60_000;
+
+/**
+ * The query whether a tuner has a guide of its own that can be read now. An
+ * answer that it can is kept as long as the server keeps the guide; no other
+ * is, and none is asked for again while its form is open. `tuner` names it in
+ * the cache, where an address must not be: it may hold an account's password.
+ */
+export const tunerGuideCheck = (tuner: string, body: AdminTvTunerGuideCheck) =>
+  queryOptions({
+    queryKey: adminTvLiveKeys.tunerGuide(tuner),
+    queryFn: () => checkAdminTvTunerGuide(body),
+    staleTime: (query) => (query.state.data?.available ? TUNER_GUIDE_KEPT_MS : 0),
+    gcTime: TUNER_GUIDE_KEPT_MS,
+    retry: false,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+  });
 
 export function useAdminTvGuideSources({
   enabled = true,

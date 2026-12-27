@@ -415,7 +415,11 @@ func TestAFailedRefreshForgetsNoTunerDocumentDB(t *testing.T) {
 				f.age(30 * time.Hour)
 				f.document.doc = doc(hour.Add(-48 * time.Hour))
 			case "unusable":
-				f.document.doc = "<tv></tv>"
+				// It parses, and has lost the channel numbers.
+				f.document.doc = doc(hour)
+				f.refreshGuide(f.guide.ID)
+				f.age(30 * time.Hour)
+				f.document.doc = guideDoc(hour, "+0000", map[string][]string{"US1.example": {"WAAA"}})
 			case "not published":
 				f.document.doc = doc(hour)
 				f.failWritesOn(channel, "xmltv")
@@ -424,6 +428,9 @@ func TestAFailedRefreshForgetsNoTunerDocumentDB(t *testing.T) {
 			_, held := errors.AsType[*livetv.HeldError](err)
 			if failure, _ := errors.AsType[*livetv.RefreshError](err); held != (code == "") || !held && (failure == nil || failure.Code != code) {
 				t.Fatalf("the document's own refresh: %v", err)
+			}
+			if code != livetv.FailureStoreFailed && len(f.rows(channel, hour)) != 2 {
+				t.Error("the guide published before is not kept")
 			}
 
 			f.age(time.Hour)

@@ -106987,6 +106987,76 @@
       "value": "Also use this tuner’s own guide"
     }
   ],
+  "web.admin.tv.live.new.tunerGuideChecking": [
+    {
+      "type": 0,
+      "value": "Checking for this tuner’s own guide…"
+    }
+  ],
+  "web.admin.tv.live.new.tunerGuideFailed": [
+    {
+      "type": 0,
+      "value": "This tuner’s own guide isn’t available right now. You can add it later under Guides."
+    }
+  ],
+  "web.admin.tv.live.new.tunerGuideFound": [
+    {
+      "type": 6,
+      "value": "count",
+      "options": {
+        "one": {
+          "value": [
+            {
+              "type": 0,
+              "value": "Listings found for "
+            },
+            {
+              "type": 1,
+              "value": "matched_text"
+            },
+            {
+              "type": 0,
+              "value": " of "
+            },
+            {
+              "type": 1,
+              "value": "count_text"
+            },
+            {
+              "type": 0,
+              "value": " channel."
+            }
+          ]
+        },
+        "other": {
+          "value": [
+            {
+              "type": 0,
+              "value": "Listings found for "
+            },
+            {
+              "type": 1,
+              "value": "matched_text"
+            },
+            {
+              "type": 0,
+              "value": " of "
+            },
+            {
+              "type": 1,
+              "value": "count_text"
+            },
+            {
+              "type": 0,
+              "value": " channels."
+            }
+          ]
+        }
+      },
+      "offset": 0,
+      "pluralType": "cardinal"
+    }
+  ],
   "web.admin.tv.live.new.tuners.added": [
     {
       "type": 0,

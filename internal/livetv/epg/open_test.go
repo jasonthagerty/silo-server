@@ -11,8 +11,10 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/Silo-Server/silo-server/internal/buildinfo"
@@ -239,4 +241,146 @@ func TestATunerGuideIsReadWithTheTunersCurrentKey(t *testing.T) {
 	fails("a deleted tuner", livetv.FailureUnreachable)
 	tunerFails = livetv.ErrUnsupportedSource
 	fails("a tuner without a key", livetv.FailureDenied)
+}
+
+// TestATunerGuideIsCheckedAsItIsRefreshed pins that a check refuses a guide no
+// refresh could use and keeps nothing of it, that one that passed answers the
+// checks after it for as long as the tuner has its key, and that its document
+// serves one refresh of that tuner alone.
+func TestATunerGuideIsCheckedAsItIsRefreshed(t *testing.T) {
+	hour := time.Now().Truncate(time.Hour)
+	numbered := map[string][]string{"US1.example": {"5.1", "WAAA"}, "US2.example": {"7", "WBBB"}}
+	good := guideDoc(hour, "+0000", numbered)
+	var downloads atomic.Int32
+	status, document := http.StatusOK, ""
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		downloads.Add(1)
+		w.WriteHeader(status)
+		_, _ = io.WriteString(w, document)
+	}))
+	t.Cleanup(server.Close)
+	livetvtest.AllowServers(t, server)
+	opener := &Opener{TunerGuideURL: server.URL, TunerAuth: func(_ context.Context, id string) (livetv.Secret, error) {
+		return livetv.NewSecret("secret of " + id), nil
+	}}
+	lineup := []livetv.LineupChannel{{Key: "5.1"}, {Key: "7"}, {Key: "9.1"}}
+	check := func() (int, error) {
+		return opener.CheckTunerGuide(t.Context(), livetv.NewSecret("secret of tuner-1"), lineup)
+	}
+	for name, tc := range map[string]struct {
+		status         int
+		document, code string
+	}{
+		"refused":                     {http.StatusForbidden, "", livetv.FailureDenied},
+		"not XMLTV":                   {http.StatusOK, "<html><body>moved</body></html>", livetv.FailureUnsupportedFormat},
+		"without channel numbers":     {http.StatusOK, guideDoc(hour, "+0000", map[string][]string{"US1.example": {"WAAA"}}), livetv.FailureNoChannels},
+		"of other channels":           {http.StatusOK, guideDoc(hour, "+0000", map[string][]string{"US3.example": {"4.1"}}), livetv.FailureNoChannels},
+		"of programs that have ended": {http.StatusOK, guideDoc(hour.Add(-12*time.Hour), "+0000", numbered), livetv.FailureNoChannels},
+	} {
+		status, document = tc.status, tc.document
+		if matched, err := check(); err == nil || matched != 0 || FailureCode(err) != tc.code || strings.Contains(err.Error(), "secret") {
+			t.Errorf("a guide %s: %d matched, %v; want %s without the key", name, matched, err, tc.code)
+		}
+		if opener.kept != nil {
+			t.Errorf("a guide %s was kept", name)
+		}
+	}
+
+	status, document = http.StatusOK, good
+	downloads.Store(0)
+	var checks sync.WaitGroup
+	for range 3 {
+		checks.Go(func() {
+			if matched, err := check(); err != nil || matched != 2 {
+				t.Errorf("a guide with two of the tuner's three channels: %d, %v", matched, err)
+			}
+		})
+	}
+	checks.Wait()
+	refresh := func(tuner string) string {
+		t.Helper()
+		body, err := opener.Open(t.Context(), livetv.GuideSourceConfig{TunerSourceID: tuner})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = body.Close() }()
+		read, err := io.ReadAll(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(read)
+	}
+	document = "newer"
+	for i, step := range []struct {
+		tuner, read string
+		downloads   int32
+	}{{"tuner-2", "newer", 2}, {"tuner-1", good, 2}, {"tuner-1", "newer", 3}} {
+		if read := refresh(step.tuner); read != step.read || downloads.Load() != step.downloads {
+			t.Errorf("refresh %d, of %s, read %.20q after %d downloads; want %.20q after %d", i, step.tuner, read, downloads.Load(), step.read, step.downloads)
+		}
+	}
+
+	document = good
+	other := []livetv.LineupChannel{{Key: "9.1"}}
+	for i, step := range []struct {
+		key       string
+		age       time.Duration
+		lineup    []livetv.LineupChannel
+		matched   int
+		downloads int32
+	}{
+		{"secret of tuner-1", 0, lineup, 2, 3},
+		{"secret of tuner-1", 0, other, 0, 3},
+		{"tuner-1's next key", 0, lineup, 2, 4},
+		{"secret of tuner-1", livetv.MinTunerGuideRefresh, lineup, 2, 5},
+	} {
+		for _, guide := range opener.kept {
+			guide.at = guide.at.Add(-step.age)
+		}
+		matched, err := opener.CheckTunerGuide(t.Context(), livetv.NewSecret(step.key), step.lineup)
+		if matched != step.matched || (matched == 0) != (err != nil && FailureCode(err) == livetv.FailureNoChannels) || downloads.Load() != step.downloads {
+			t.Errorf("check %d after the document is gone: %d matched, %v after %d downloads; want %d after %d", i, matched, err, downloads.Load(), step.matched, step.downloads)
+		}
+	}
+}
+
+// TestACheckedTunerGuideIsKeptForMinutes pins that a refresh hours after a
+// check does not read the document of then.
+func TestACheckedTunerGuideIsKeptForMinutes(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		opener, guide := &Opener{}, &keptGuide{at: time.Now(), document: []byte("<tv/>")}
+		opener.keepGuide(guide)
+		kept := func() bool {
+			opener.mu.Lock()
+			defer opener.mu.Unlock()
+			return guide.document != nil
+		}
+		time.Sleep(keptGuideFor - time.Second) //nolint:forbidigo // the bubble's clock
+		if !kept() {
+			t.Error("gone before its time")
+		}
+		time.Sleep(time.Second) //nolint:forbidigo // the bubble's clock
+		synctest.Wait()
+		if kept() {
+			t.Error("still kept after its time")
+		}
+	})
+}
+
+// TestKeptTunerGuidesAreBounded pins how much memory the documents kept take.
+func TestKeptTunerGuidesAreBounded(t *testing.T) {
+	opener := &Opener{}
+	large := &keptGuide{at: time.Now(), document: make([]byte, maxKeptGuideBytes+1)}
+	opener.keepGuide(large)
+	if large.document != nil {
+		t.Error("a document past the bound was kept")
+	}
+	first := &keptGuide{at: time.Now(), document: []byte("<tv/>")}
+	opener.keepGuide(first)
+	for range maxKeptGuides {
+		opener.keepGuide(&keptGuide{at: time.Now(), document: []byte("<tv/>")})
+	}
+	if len(opener.kept) != maxKeptGuides || first.document != nil {
+		t.Errorf("%d checks are remembered, and the document of one forgotten is kept: %t; want %d and false", len(opener.kept), first.document != nil, maxKeptGuides)
+	}
 }

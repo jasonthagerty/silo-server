@@ -42,6 +42,10 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+const CHECK = "POST /api/v2/admin/tv/sources/tuner/guide";
+const OWN_GUIDE = { name: "Also use this tuner’s own guide" };
+const found = { available: true, channel_count: 3, matched_count: 2 };
+
 describe("the sources page", () => {
   it("lists channel sources and guide sources with their state, and who is watching", async () => {
     serve({
@@ -436,6 +440,7 @@ describe("the sources page", () => {
     let refuse = true;
     serve({
       "GET /api/v2/admin/tv/tuners": () => page([]),
+      [CHECK]: () => found,
       "POST /api/v2/admin/tv/sources": () => tuner,
       [GET_SOURCE]: () => tuner,
       "POST /api/v2/admin/tv/sources/{source_id}/refresh": () => job("queued"),
@@ -450,12 +455,24 @@ describe("the sources page", () => {
     const dialog = await screen.findByRole("dialog");
     fireEvent.click(within(dialog).getByRole("radio", { name: "Enter tuner address manually" }));
     fireEvent.change(within(dialog).getByLabelText("Name"), { target: { value: "Roof" } });
-    fireEvent.change(within(dialog).getByLabelText("Tuner address"), {
-      target: { value: "http://192.168.1.50" },
-    });
-    const own = within(dialog).getByRole("checkbox", { name: "Also use this tuner’s own guide" });
+    const field = within(dialog).getByLabelText("Tuner address");
+    fireEvent.change(field, { target: { value: "http://192.168.1.50" } });
+    // Half an address is not reached for, nor is one that is not valid.
+    expect(calls(CHECK)).toHaveLength(0);
+    fireEvent.blur(field);
+    const own = await within(dialog).findByRole("checkbox", OWN_GUIDE);
     expect(own).not.toBeChecked();
+    expect(within(dialog).getByText("Listings found for 2 of 3 channels.")).toBeVisible();
+    expect(calls(CHECK)[0]!.body).toEqual({ tuner: { base_url: "http://192.168.1.50" } });
     fireEvent.click(own);
+    // Another address is another tuner.
+    fireEvent.change(field, { target: { value: "http://192.168.1.5" } });
+    expect(within(dialog).queryByRole("checkbox", OWN_GUIDE)).toBeNull();
+    fireEvent.change(field, { target: { value: "http://192.168.1.50" } });
+    fireEvent.blur(field);
+    const again = await within(dialog).findByRole("checkbox", OWN_GUIDE);
+    expect(again).not.toBeChecked();
+    fireEvent.click(again);
     fireEvent.click(within(dialog).getByRole("button", { name: "Add" }));
 
     // The guide failed after the tuner was added: it alone is tried again.
@@ -472,13 +489,133 @@ describe("the sources page", () => {
     ]);
   });
 
+  it("offers a found tuner's own guide once the server could read it", async () => {
+    const answers = new Map<string, (answer: unknown) => void>();
+    serve({
+      "POST /api/v2/admin/tv/sources/tuner/discover": () =>
+        page(
+          ["A", "B", "C", "D"].map((id) => ({
+            device_id: id,
+            model: `Tuner ${id}`,
+            tuner_count: 2,
+          })),
+        ),
+      "POST /api/v2/admin/tv/sources/test": () => ({
+        ok: true,
+        channel_count: 3,
+        capacity: 2,
+        rejected: [],
+        truncated: false,
+      }),
+      [CHECK]: ({ body }) =>
+        new Promise((resolve) =>
+          answers.set((body as { tuner: { device_id: string } }).tuner.device_id, resolve),
+        ),
+    });
+    open("/admin/live/sources");
+    fireEvent.click((await screen.findAllByRole("button", { name: "Add source" }))[0]!);
+    const dialog = within(await screen.findByRole("dialog"));
+    const pick = async (id: string) =>
+      fireEvent.click(await dialog.findByRole("radio", { name: new RegExp(`^Tuner ${id}`) }));
+    const answer = (id: string, body: unknown) => act(async () => answers.get(id)!(body));
+    const checking = "Checking for this tuner’s own guide…";
+    const failed = /own guide isn’t available right now/;
+
+    await pick("A");
+    expect(await dialog.findByText(checking)).toBeVisible();
+    expect(dialog.queryByRole("checkbox", OWN_GUIDE)).toBeNull();
+    // Another tuner is picked before the answer: it is of the one before.
+    await pick("B");
+    await answer("A", found);
+    expect(dialog.getByText(checking)).toBeVisible();
+    expect(dialog.queryByRole("checkbox", OWN_GUIDE)).toBeNull();
+    // It has no guide of its own: nothing is said of one.
+    await answer("B", { available: false, channel_count: 0, matched_count: 0 });
+    await waitFor(() => expect(dialog.queryByText(checking)).toBeNull());
+    expect(dialog.queryByText(failed)).toBeNull();
+    expect(dialog.queryByRole("checkbox", OWN_GUIDE)).toBeNull();
+    // Its key is refused, and waiting would not help: nothing is said either.
+    await pick("C");
+    await answer("C", { available: false, failure: "denied", channel_count: 0, matched_count: 0 });
+    await waitFor(() => expect(dialog.queryByText(checking)).toBeNull());
+    expect(dialog.queryByText(failed)).toBeNull();
+    expect(dialog.queryByRole("checkbox", OWN_GUIDE)).toBeNull();
+    await pick("D");
+    await answer("D", {
+      available: false,
+      failure: "unreachable",
+      channel_count: 0,
+      matched_count: 0,
+    });
+    expect(await dialog.findByText(failed)).toBeVisible();
+    expect(dialog.queryByRole("checkbox", OWN_GUIDE)).toBeNull();
+    // A good connection test asks again.
+    fireEvent.click(dialog.getByRole("button", { name: "Test connection" }));
+    await waitFor(() => expect(calls(CHECK)).toHaveLength(5));
+    await answer("D", found);
+    expect(await dialog.findByRole("checkbox", OWN_GUIDE)).not.toBeChecked();
+
+    await pick("A");
+    expect(await dialog.findByRole("checkbox", OWN_GUIDE)).not.toBeChecked();
+    expect(calls(CHECK).map((call) => call.body)).toEqual(
+      ["A", "B", "C", "D", "D"].map((device_id) => ({ tuner: { device_id } })),
+    );
+  });
+
+  it("adds no guide for a tick whose box has gone", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const tuner = source({ id: "s9", kind: "tuner", name: "Roof" });
+    let answer: unknown = found;
+    serve({
+      "GET /api/v2/admin/tv/tuners": () => page([]),
+      [CHECK]: () => answer,
+      "POST /api/v2/admin/tv/sources/test": () => ({
+        ok: true,
+        channel_count: 3,
+        capacity: 2,
+        rejected: [],
+        truncated: false,
+      }),
+      "POST /api/v2/admin/tv/sources": () => tuner,
+      [GET_SOURCE]: () => tuner,
+      "POST /api/v2/admin/tv/sources/{source_id}/refresh": () => job("queued"),
+      "GET /api/v2/admin/tv/jobs/{job_id}": () => job("queued"),
+      "POST /api/v2/admin/tv/guide-sources": () => guideSource({ id: "g9" }),
+    });
+    open("/admin/live/sources");
+    fireEvent.click((await screen.findAllByRole("button", { name: "Add source" }))[0]!);
+    const dialog = within(await screen.findByRole("dialog"));
+    fireEvent.click(dialog.getByRole("radio", { name: "Enter tuner address manually" }));
+    fireEvent.change(dialog.getByLabelText("Name"), { target: { value: "Roof" } });
+    const field = dialog.getByLabelText("Tuner address");
+    fireEvent.change(field, { target: { value: "http://192.168.1.50" } });
+    fireEvent.blur(field);
+    fireEvent.click(await dialog.findByRole("checkbox", OWN_GUIDE));
+    // The answer has grown old, and a connection test asks again.
+    answer = { available: false, failure: "unreachable", channel_count: 0, matched_count: 0 };
+    vi.setSystemTime(Date.now() + 10 * 60_000);
+    fireEvent.click(dialog.getByRole("button", { name: "Test connection" }));
+    expect(await dialog.findByText(/own guide isn’t available right now/)).toBeVisible();
+    expect(dialog.queryByRole("checkbox", OWN_GUIDE)).toBeNull();
+    await waitFor(() => expect(dialog.getByRole("button", { name: "Add" })).toBeEnabled());
+    fireEvent.click(dialog.getByRole("button", { name: "Add" }));
+    expect(await dialog.findByRole("heading", { name: "Add a guide" })).toBeVisible();
+    expect(calls("POST /api/v2/admin/tv/guide-sources")).toHaveLength(0);
+  });
+
   it("offers the own guide of the tuners that have none yet, and names the tuner of one", async () => {
     serve({
+      // The gate's tuner has no guide of its own.
+      [CHECK]: ({ body }) =>
+        (body as { source_id: string }).source_id === "t2"
+          ? found
+          : { available: false, channel_count: 0, matched_count: 0 },
       "GET /api/v2/admin/tv/sources": () =>
         page([
           source(),
           source({ id: "t1", kind: "tuner", name: "Roof" }),
           source({ id: "t2", kind: "tuner", name: "Attic" }),
+          source({ id: "t3", kind: "tuner", name: "Gate" }),
         ]),
       "GET /api/v2/admin/tv/guide-sources": () =>
         page([
@@ -496,7 +633,7 @@ describe("the sources page", () => {
     fireEvent.click(screen.getByRole("button", { name: "Add guide source" }));
     const dialog = await screen.findByRole("dialog");
     fireEvent.change(within(dialog).getByLabelText("Name"), { target: { value: "Attic guide" } });
-    fireEvent.click(within(dialog).getByRole("radio", { name: "Tuner’s own guide" }));
+    fireEvent.click(await within(dialog).findByRole("radio", { name: "Tuner’s own guide" }));
     expect(within(dialog).getByText("Own guide of Attic")).toBeVisible();
     fireEvent.click(within(dialog).getByRole("button", { name: "Add" }));
     await waitFor(() => expect(calls("POST /api/v2/admin/tv/guide-sources")).toHaveLength(1));
@@ -505,6 +642,52 @@ describe("the sources page", () => {
       enabled: true,
       tuner_source_id: "t2",
     });
+  });
+
+  it("asks for a tuner's own guide when its address is replaced, not when the page opens", async () => {
+    const own = guideSource({ tuner_source_id: "t1" });
+    let list = (_: unknown) => {};
+    let answer = (_: string) => {};
+    serve({
+      [CHECK]: () =>
+        new Promise((resolve) => {
+          answer = (failure) =>
+            resolve({ available: false, failure, channel_count: 0, matched_count: 0 });
+        }),
+      "GET /api/v2/admin/tv/sources": () =>
+        page([
+          source({ id: "t1", kind: "tuner", name: "Roof" }),
+          source({ id: "t2", kind: "tuner", name: "Attic" }),
+        ]),
+      "GET /api/v2/admin/tv/guide-sources/{guide_source_id}": () => own,
+      "GET /api/v2/admin/tv/guide-sources": () => new Promise((resolve) => (list = resolve)),
+    });
+    const checking = "Checking for this tuner’s own guide…";
+    const failed = /own guide isn’t available right now/;
+    open("/admin/live/guide-sources/g1");
+    expect(await screen.findAllByText("Own guide of Roof")).not.toHaveLength(0);
+    expect(calls(CHECK)).toHaveLength(0);
+    fireEvent.click(screen.getByRole("button", { name: /^Replace/ }));
+    // Until it is known which tuners have a guide source, none is asked.
+    await act(async () => {});
+    expect(calls(CHECK)).toHaveLength(0);
+    await act(async () => list(page([own])));
+    expect(await screen.findByText(checking)).toBeVisible();
+    await act(async () => answer("denied"));
+    await waitFor(() => expect(screen.queryByText(checking)).toBeNull());
+    expect(screen.queryByText(failed)).toBeNull();
+    expect(screen.queryByRole("radio", { name: "Tuner’s own guide" })).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Keep current address" }));
+    fireEvent.click(screen.getByRole("button", { name: /^Replace/ }));
+    expect(await screen.findByText(checking)).toBeVisible();
+    await act(async () => answer("unreachable"));
+    expect(await screen.findByText(failed)).toBeVisible();
+    // Never its own tuner: that would download its guide between its refreshes.
+    expect(calls(CHECK).map((call) => call.body)).toEqual([
+      { source_id: "t2" },
+      { source_id: "t2" },
+    ]);
   });
 
   it("shows the first read of a tuner's own guide just added, and leaves it to the server", async () => {

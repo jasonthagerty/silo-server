@@ -196,6 +196,7 @@ type tunerEmulator struct {
 	redirect    atomic.Value
 	lineup      func(base string) []tunerChannel
 	lineupU     string
+	deviceID    string
 	deviceAuth  string
 }
 
@@ -206,7 +207,7 @@ func newTunerEmulator(t *testing.T, stream []byte) *tunerEmulator {
 // newTunerEmulatorOn is the emulator with its streams on a port of their own
 // when separate is set.
 func newTunerEmulatorOn(t *testing.T, stream []byte, separate bool) *tunerEmulator {
-	e := &tunerEmulator{}
+	e := &tunerEmulator{deviceID: "1050ABCD"}
 	mux := http.NewServeMux()
 	e.srv = httptest.NewServer(mux)
 	t.Cleanup(e.srv.Close)
@@ -226,7 +227,7 @@ func newTunerEmulatorOn(t *testing.T, stream []byte, separate bool) *tunerEmulat
 		if lineup == "" {
 			lineup = e.srv.URL + "/lineup.json"
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"DeviceID": "1050ABCD", "ModelNumber": "TUNER-2", "TunerCount": 3,
+		_ = json.NewEncoder(w).Encode(map[string]any{"DeviceID": e.deviceID, "ModelNumber": "TUNER-2", "TunerCount": 3,
 			"LineupURL": lineup, "BaseURL": "http://elsewhere.example", "DeviceAuth": e.deviceAuth})
 	})
 	mux.HandleFunc("/lineup.json", func(w http.ResponseWriter, r *http.Request) { _ = json.NewEncoder(w).Encode(e.lineup(e.streams.URL)) })
@@ -304,6 +305,7 @@ func TestTunerStreamsOnAnotherPort(t *testing.T) {
 // the tuner each time, and that nothing else the tuner answers holds it.
 func TestTunerDeviceAuth(t *testing.T) {
 	f := newTunerFixture(t)
+	f.e.deviceID = "10500009"
 	for _, key := range []string{"key-secret-1", "key-secret-2"} {
 		f.e.deviceAuth = key
 		if auth, err := f.a.DeviceAuth(t.Context(), f.config); err != nil || auth.Reveal() != key {
@@ -314,9 +316,31 @@ func TestTunerDeviceAuth(t *testing.T) {
 	if said := fmt.Sprintf("%+v", result); err != nil || !result.OK || strings.Contains(said, "key-secret") {
 		t.Errorf("a test answers %s, %v", said, err)
 	}
-	f.e.deviceAuth = ""
+	f.e.deviceID = "1050ABCD"
+	if auth, err := f.a.DeviceAuth(t.Context(), f.config); !errors.Is(err, livetv.ErrUnsupportedSource) || !auth.IsZero() {
+		t.Errorf("a tuner that is no HDHomeRun: %v", err)
+	}
+	f.e.deviceID, f.e.deviceAuth = "10500009", ""
 	if _, err := f.a.DeviceAuth(t.Context(), f.config); !errors.Is(err, livetv.ErrUnsupportedSource) {
 		t.Errorf("a tuner without a key: %v", err)
+	}
+}
+
+// TestHDHomeRunID pins which tuners are HDHomeRuns: the key of any other is
+// never sent to SiliconDust. The valid ids are made up, one for each value the
+// checksum's table has.
+func TestHDHomeRunID(t *testing.T) {
+	for _, id := range strings.Fields(`10500009 10500016 1050002C 10500035 10500044 1050005F 10500062 10500078
+		1050008A 10500091 105000AB 105000BE 105000C7 105000D0 105000ED 105000F3 105000f3 0000001F`) {
+		if !hdhomerunID(id) {
+			t.Errorf("%q is refused", id)
+		}
+	}
+	for _, id := range []string{"", "TUNER", "12345678", "1234ABCD", "10500008", "05100009", "00000000", "FFFFFFFF",
+		"1F", "010500009", "+1050009", " 10500009"} {
+		if hdhomerunID(id) {
+			t.Errorf("%q is taken for an HDHomeRun's", id)
+		}
 	}
 }
 

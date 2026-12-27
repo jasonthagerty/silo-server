@@ -112371,6 +112371,76 @@
       "value": "\u200F\u202EAlso use this tuner’s own guide\u202C"
     }
   ],
+  "web.admin.tv.live.new.tunerGuideChecking": [
+    {
+      "type": 0,
+      "value": "\u200F\u202EChecking for this tuner’s own guide…\u202C"
+    }
+  ],
+  "web.admin.tv.live.new.tunerGuideFailed": [
+    {
+      "type": 0,
+      "value": "\u200F\u202EThis tuner’s own guide isn’t available right now. You can add it later under Guides.\u202C"
+    }
+  ],
+  "web.admin.tv.live.new.tunerGuideFound": [
+    {
+      "type": 6,
+      "value": "count",
+      "options": {
+        "one": {
+          "value": [
+            {
+              "type": 0,
+              "value": "\u200F\u202EListings found for \u202C"
+            },
+            {
+              "type": 1,
+              "value": "matched_text"
+            },
+            {
+              "type": 0,
+              "value": "\u202E of \u202C"
+            },
+            {
+              "type": 1,
+              "value": "count_text"
+            },
+            {
+              "type": 0,
+              "value": "\u202E channel.\u202C"
+            }
+          ]
+        },
+        "other": {
+          "value": [
+            {
+              "type": 0,
+              "value": "\u200F\u202EListings found for \u202C"
+            },
+            {
+              "type": 1,
+              "value": "matched_text"
+            },
+            {
+              "type": 0,
+              "value": "\u202E of \u202C"
+            },
+            {
+              "type": 1,
+              "value": "count_text"
+            },
+            {
+              "type": 0,
+              "value": "\u202E channels.\u202C"
+            }
+          ]
+        }
+      },
+      "offset": 0,
+      "pluralType": "cardinal"
+    }
+  ],
   "web.admin.tv.live.new.tuners.added": [
     {
       "type": 0,

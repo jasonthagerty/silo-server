@@ -61,6 +61,18 @@ type SourceTest struct {
 	Config   *SourceConfig
 }
 
+// TunerGuideCheck is what a check of a tuner's own guide found.
+type TunerGuideCheck struct {
+	// Available is whether a refresh could read the guide now. It is false
+	// with the Failure code of the maker's guide, or without one when the
+	// tuner has no such guide or did not answer.
+	Available bool
+	Failure   string
+	// Channels is how many channels the tuner lists, and Matched how many of
+	// them the guide has a program for that has not ended.
+	Channels, Matched int
+}
+
 // SourceAdmin is what the admin source routes call. Its writes are audited
 // and announce tv.source_updated; none of its answers carries a Secret.
 type SourceAdmin interface {
@@ -89,6 +101,9 @@ type SourceAdmin interface {
 	// nothing of it outlives the job.
 	ForceRefreshSource(ctx context.Context, id string) (Job, error)
 	DiscoverTuners(ctx context.Context) ([]DiscoveredTuner, error)
+	// CheckTunerGuide reads the own guide of a stored tuner source or a
+	// draft's as a refresh would, before it is offered. It changes no source.
+	CheckTunerGuide(ctx context.Context, test SourceTest) (TunerGuideCheck, error)
 	// SourceAt answers the id of the source read from a web address
 	// (SameAddress), or "" when none is.
 	SourceAt(ctx context.Context, address Secret) (string, error)

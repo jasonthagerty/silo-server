@@ -24,6 +24,9 @@ export type AdminTvSourceCreate = Schemas["AdminTVSourceCreate"];
 export type AdminTvSourcePatch = Schemas["AdminTVSourcePatch"];
 export type AdminTvSourceTest = Schemas["AdminTVSourceTest"];
 export type AdminTvSourceTestResult = Schemas["AdminTVSourceTestResult"];
+export type AdminTvTunerConfig = Schemas["AdminTVTunerConfig"];
+export type AdminTvTunerGuideCheck = Schemas["AdminTVTunerGuideCheck"];
+export type AdminTvTunerGuideCheckResult = Schemas["AdminTVTunerGuideCheckResult"];
 export type AdminTvSourceChannel = Schemas["AdminTVSourceChannel"];
 export type AdminTvSourceGroup = Schemas["AdminTVSourceGroup"];
 export type AdminTvSourceChannelSwitch = Schemas["AdminTVSourceChannelSwitch"];
@@ -212,6 +215,24 @@ export async function discoverAdminTvTuners(
   });
   requireAdminAuthority(profileContext);
   return body.items;
+}
+
+/**
+ * Whether a tuner has a guide of its own that the server can read now. To know
+ * it, the server downloads that guide: ask when a form offers it.
+ */
+export async function checkAdminTvTunerGuide(
+  body: AdminTvTunerGuideCheck,
+  profileContext = captureAdminAuthority(),
+): Promise<AdminTvTunerGuideCheckResult> {
+  requireAdminAuthority(profileContext);
+  const result = await v2("POST /api/v2/admin/tv/sources/tuner/guide", {
+    body,
+    profileContext,
+    retryAuthentication: false,
+  });
+  requireAdminAuthority(profileContext);
+  return result;
 }
 
 /** What narrows a page of a source's channels; the server filters, searches and pages. */

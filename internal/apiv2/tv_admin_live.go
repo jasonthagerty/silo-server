@@ -145,6 +145,21 @@ type AdminTVSourceTestResult struct {
 	Model        string               `json:"model,omitempty"`
 }
 
+// AdminTVTunerGuideCheck names the tuner whose own guide is checked: exactly
+// one of source_id and tuner.
+type AdminTVTunerGuideCheck struct {
+	SourceID ID                  `json:"source_id,omitempty" maxLength:"64" doc:"A stored tuner source"`
+	Tuner    *AdminTVTunerConfig `json:"tuner,omitempty" doc:"A tuner before it is stored"`
+}
+
+// AdminTVTunerGuideCheckResult is what a check of a tuner's own guide found.
+type AdminTVTunerGuideCheckResult struct {
+	Available    bool   `json:"available" doc:"Whether a guide source with the tuner's tuner_source_id could be read now. False without a failure: the tuner has no guide of its own or did not answer"`
+	Failure      string `json:"failure,omitempty" enum:"unreachable,timed_out,download_timed_out,denied,blocked_address,unsupported_format,too_large,no_channels" doc:"Why the guide cannot be read from SiliconDust now, as a refresh would record it. denied: SiliconDust refuses the tuner's key, and asking again usually does not help. no_channels: also a guide without a program for any channel of the tuner"`
+	ChannelCount int    `json:"channel_count" minimum:"0" doc:"Channels the tuner lists; 0 unless available"`
+	MatchedCount int    `json:"matched_count" minimum:"0" doc:"Those of channel_count the guide has a program for that has not ended"`
+}
+
 // AdminTVDiscoveredTuner is a tuner found on the server's network.
 type AdminTVDiscoveredTuner struct {
 	DeviceID   string `json:"device_id"`
@@ -354,6 +369,10 @@ type AdminTVSourceTestInput struct {
 	RawBody []byte
 	Body    AdminTVSourceTest
 }
+type AdminTVTunerGuideCheckInput struct {
+	RawBody []byte
+	Body    AdminTVTunerGuideCheck
+}
 type AdminTVSourceOutput struct {
 	ETag string `header:"ETag"`
 	Body AdminTVSource
@@ -365,6 +384,7 @@ type AdminTVSourceCreatedOutput struct {
 }
 type AdminTVSourceListOutput struct{ Body Collection[AdminTVSource] }
 type AdminTVSourceTestOutput struct{ Body AdminTVSourceTestResult }
+type AdminTVTunerGuideCheckOutput struct{ Body AdminTVTunerGuideCheckResult }
 type AdminTVTunerListOutput struct {
 	Body Collection[AdminTVDiscoveredTuner]
 }
@@ -919,6 +939,27 @@ func registerAdminTVSourceActions(reg *Registry) {
 		return &AdminTVTunerListOutput{Body: NewCollection(items)}, nil
 	})
 
+	guide := reg.adminTVLiveOperation(reg.hasSources, http.MethodPost, "/sources/tuner/guide", "checkAdminTVTunerGuide",
+		"Check whether a tuner has a guide of its own that can be read now, before it is offered as a guide source (tuner_source_id). Only an HDHomeRun has one: the server asks the tuner for its device ID, whose checksum tells an HDHomeRun, and for its key. Any other tuner, one without a key and one that does not answer give available false without a failure, and nothing outside the network is asked. For an HDHomeRun the server downloads the guide from SiliconDust and reads it whole, as a refresh does; one that cannot be used gives available false with a failure code. It stores nothing and changes no source. The server remembers a check that passed for as long as the tuner keeps its key, at most 20 hours, and answers the next ones from it. It keeps the document in memory for ten minutes, for the guide's first refresh. It runs one check at a time, so an answer can take up to 45 seconds. The key is never returned.", http.StatusNotFound, http.StatusConflict)
+	guide.DefaultStatus = http.StatusOK
+	Register(reg, guide, func(ctx context.Context, in *AdminTVTunerGuideCheckInput) (*AdminTVTunerGuideCheckOutput, error) {
+		svc := reg.deps.AdminTVSources
+		if p := rejectNonNullableNulls(in.RawBody, nil); p != nil {
+			return nil, p
+		}
+		if (in.Body.SourceID == "") == (in.Body.Tuner == nil) {
+			return nil, validationProblem(locationBody+".source_id", codeInvalid, "send source_id or tuner, exactly one")
+		}
+		if p := adminTVPlaylistProblem(nil, in.Body.Tuner, locationBody); p != nil {
+			return nil, p
+		}
+		found, err := svc.CheckTunerGuide(ctx, livetv.SourceTest{SourceID: string(in.Body.SourceID), Kind: tv.SourceKindTuner, Config: adminTVSourceConfig(in.Body.Tuner, nil)})
+		if err != nil {
+			return nil, liveProblem(err, adminTVSourceNoun)
+		}
+		return &AdminTVTunerGuideCheckOutput{Body: AdminTVTunerGuideCheckResult{Available: found.Available, Failure: found.Failure,
+			ChannelCount: found.Channels, MatchedCount: found.Matched}}, nil
+	})
 }
 
 func registerAdminTVSourceReads(reg *Registry) {

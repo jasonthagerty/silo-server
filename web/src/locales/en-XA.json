@@ -115979,6 +115979,76 @@
       "value": "⟦Åļšö ûšé ţĥîš ţûñéŕ’š öŵñ ĝûîđé~~~~~~~~~~~~~⟧"
     }
   ],
+  "web.admin.tv.live.new.tunerGuideChecking": [
+    {
+      "type": 0,
+      "value": "⟦Çĥéçķîñĝ ƒöŕ ţĥîš ţûñéŕ’š öŵñ ĝûîđé…~~~~~~~~~~~~~~~⟧"
+    }
+  ],
+  "web.admin.tv.live.new.tunerGuideFailed": [
+    {
+      "type": 0,
+      "value": "⟦Ţĥîš ţûñéŕ’š öŵñ ĝûîđé îšñ’ţ åṽåîļåƀļé ŕîĝĥţ ñöŵ. Ýöû çåñ åđđ îţ ļåţéŕ ûñđéŕ Ĝûîđéš.~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~⟧"
+    }
+  ],
+  "web.admin.tv.live.new.tunerGuideFound": [
+    {
+      "type": 6,
+      "value": "count",
+      "options": {
+        "one": {
+          "value": [
+            {
+              "type": 0,
+              "value": "⟦Ļîšţîñĝš ƒöûñđ ƒöŕ "
+            },
+            {
+              "type": 1,
+              "value": "matched_text"
+            },
+            {
+              "type": 0,
+              "value": " öƒ "
+            },
+            {
+              "type": 1,
+              "value": "count_text"
+            },
+            {
+              "type": 0,
+              "value": " çĥåññéļ.~~~~~~~~~~~~~⟧"
+            }
+          ]
+        },
+        "other": {
+          "value": [
+            {
+              "type": 0,
+              "value": "⟦Ļîšţîñĝš ƒöûñđ ƒöŕ "
+            },
+            {
+              "type": 1,
+              "value": "matched_text"
+            },
+            {
+              "type": 0,
+              "value": " öƒ "
+            },
+            {
+              "type": 1,
+              "value": "count_text"
+            },
+            {
+              "type": 0,
+              "value": " çĥåññéļš.~~~~~~~~~~~~~~⟧"
+            }
+          ]
+        }
+      },
+      "offset": 0,
+      "pluralType": "cardinal"
+    }
+  ],
   "web.admin.tv.live.new.tuners.added": [
     {
       "type": 0,

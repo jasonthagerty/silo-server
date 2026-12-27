@@ -651,11 +651,11 @@ out less often than another:
   once the 20 hours are over.
 - A refresh that got no document puts the time before it back, unless another
   refresh stored its own meanwhile, and the usual retry steps apply. That is a
-  tuner that does not answer (`unreachable`) or gives no `DeviceAuth`
-  (`denied`), a service that is out of reach, a transfer cut off partway and a
-  server that shuts down. When two refreshes overlap and neither gets a
-  document, the time of the first can stay, and the guide then waits as if it
-  had been read.
+  tuner that does not answer (`unreachable`), gives no `DeviceAuth` or is no
+  HDHomeRun (`denied`), a service that is out of reach, a transfer cut off
+  partway and a server that shuts down. When two refreshes overlap and neither
+  gets a document, the time of the first can stay, and the guide then waits as
+  if it had been read.
 - A refresh the server asked for (`RefreshGuideSourceByItself`) decides when
   it gets its turn, and stores its time only over the one it read
   (`Store.moveTunerRead`). Of several that begin at once, on any server, one
@@ -691,6 +691,48 @@ out less often than another:
   follows at the next refresh, scheduled or by hand.
 - Its document is refused past 32 MiB unpacked, 2,000 channels or 100,000
   programs (`tunerGuideLimits`).
+
+Only an HDHomeRun has such a guide, and SiliconDust can change its address or
+format. So the web admin offers it only for a tuner whose guide passed a check
+(`checkAdminTVTunerGuide`, `SourceAdmin.CheckTunerGuide`):
+
+- The tuner's `discover.json` tells whether it is an HDHomeRun. Its `DeviceID`
+  is then eight hexadecimal digits whose checksum holds, as libhdhomerun
+  computes it (`hdhomerunID`), and it gives a `DeviceAuth`. For any other
+  tuner `ingest.Tuner.DeviceAuth` answers no key. So neither a check nor a
+  refresh ever asks SiliconDust about it, whatever key it invents.
+- Such a tuner has no guide of its own. The check says so without a failure
+  code, and does the same for a tuner that does not answer: the connection test
+  tells of that. A failure code is only ever about SiliconDust's guide.
+- With a key it reads the tuner's lineup, then downloads the guide and parses
+  all of it with the code a refresh uses (`Opener.fetchTunerGuide`,
+  `readTunerGuide`). What a refresh could not read fails the check with the same
+  code. So does a guide with no current or upcoming program for any channel of
+  the lineup (`no_channels`).
+- `denied` is a key SiliconDust refuses, such as that of a virtual tuner with a
+  copied device ID. The web admin says nothing of a guide then, since waiting
+  usually does not help.
+- It proves that the guide could be read when it was downloaded. A later refresh
+  that fails keeps the published guide and shows its failure.
+- What a check that passed found is remembered in memory under a hash of the
+  key, for the last four keys. The next check with the same key downloads
+  nothing: it counts the remembered channel numbers against the lineup the tuner
+  has then. A tuner changes its key about every eight hours, so an answer is
+  about that old at most, and never older than 20 hours. A check that failed is
+  not remembered.
+- The document of a check that passed is kept with it for ten minutes,
+  compressed, up to 8 MiB. One refresh takes it, so a guide added within that
+  time is downloaded once for its check and its first refresh. The next refresh
+  downloads, as does one on another server.
+- Choosing an HDHomeRun in the web admin therefore sends its key to SiliconDust
+  before anyone has chosen the guide. A form that offers the own guides of stored
+  tuners checks each tuner whose guide no guide source reads.
+- A check is an administrator's act. It keeps to no interval, and leaves
+  `tuner_read_at` and every guide source as they are. The web admin checks no
+  tuner whose guide a guide source reads. An API client that does so has the
+  guide downloaded beside its refreshes, and `tuner_read_at` stays as it was.
+- A server runs one check at a time, each within 45 seconds, the wait for another
+  included.
 
 ### Time without a listing
 
@@ -1953,6 +1995,7 @@ sets `errors[0].code` to `repeating_clip`.
 | `testAdminTVSource` | POST `/admin/tv/sources/{source_id}/test` |
 | `refreshAdminTVSource` | POST `/admin/tv/sources/{source_id}/refresh` (202) |
 | `discoverAdminTVTuners` | POST `/admin/tv/sources/tuner/discover` |
+| `checkAdminTVTunerGuide` | POST `/admin/tv/sources/tuner/guide` |
 | `listAdminTVSourceChannels` | GET `/admin/tv/sources/{source_id}/channels` (paged) |
 | `listAdminTVSourceGroups` | GET `/admin/tv/sources/{source_id}/groups` (paged) |
 | `switchAdminTVSourceChannels` | POST `/admin/tv/sources/{source_id}/channels/switch` |
@@ -1976,8 +2019,8 @@ device ID for creating a tuner. More than `MaxSources` (20), more than
 `409 conflict` through `ErrLimitReached` or `ErrDeviceInUse`. The
 `admin:tv:refresh` scope admits the two ordinary refreshes and job reads.
 Demo servers refuse mutations and requests that would open an upstream
-connection, including discovery, test and refresh. The exact group lookup
-is a read and is safe to retry.
+connection, including discovery, test, guide check and refresh. The exact
+group lookup is a read and is safe to retry.
 
 - Source channel pages default to 500 and stop at 1,000, in order of
   addition. Cursors bind `channel_id`, `group` or `ungrouped`, `enabled`,

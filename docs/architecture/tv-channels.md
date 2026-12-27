@@ -913,12 +913,15 @@ fetched through a Silo-operated service.
   HDHomeRun receives. The server reads the tuner's `DeviceAuth` from its
   `discover.json` before every download, since the key changes every eight
   hours. The key is a credential, so it is never stored, logged or returned.
+  A tuner whose device ID fails SiliconDust's checksum is no HDHomeRun, and its
+  key is never used.
   The download goes to public addresses only. The document's channel ids name
   stations, while a tuner's channels have their number as guide id, so the
   refresher gives each station's programs to every number among its display
   names and leaves out a station without one. The numbers are known once the
   document has ended, so its channels and programs are held until then,
-  within [limits of its own](tv-live-contract.md#a-tuners-own-guide).
+  within [limits of its own](tv-live-contract.md#a-tuners-own-guide). The web
+  admin offers the choice only for a tuner whose guide a check could read.
 - **One guide source per channel.** Mapping tries the administrator's override,
   the channel's guide id, then a name that exactly one guide channel has
   (`livetv.MatchGuide`).

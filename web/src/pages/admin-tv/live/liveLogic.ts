@@ -13,6 +13,7 @@ import type {
   AdminTvSourceChannelQuery,
   AdminTvSourceChannelSwitch,
   AdminTvSourcePatch,
+  AdminTvTunerGuideCheckResult,
 } from "@/api/v2/adminTvLive";
 
 // --- A source's channel list -------------------------------------------------
@@ -171,17 +172,28 @@ export function addressBody(
   };
 }
 
-/** The tuners whose own guide no guide source but `except` reads: the server refuses a second. */
+/**
+ * The tuners whose own guide no guide source reads: the server refuses a
+ * second. None until the guide sources are known, since a form checks each of
+ * these tuners, and that downloads its guide.
+ */
 export const guideTuners = (
   sources: readonly AdminTvSource[],
-  guides: readonly AdminTvGuideSource[],
-  except?: string,
+  guides: readonly AdminTvGuideSource[] | undefined,
 ) =>
-  sources.filter(
-    (source) =>
-      source.kind === "tuner" &&
-      !guides.some((guide) => guide.id !== except && guide.tuner_source_id === source.id),
-  );
+  guides
+    ? sources.filter(
+        (source) =>
+          source.kind === "tuner" && !guides.some((guide) => guide.tuner_source_id === source.id),
+      )
+    : [];
+
+/**
+ * Whether a check found a tuner's own guide that may be read later. Nothing is
+ * said of a key the maker refuses: waiting seldom helps there.
+ */
+export const guideUnavailable = (check: AdminTvTunerGuideCheckResult | undefined) =>
+  Boolean(check?.failure) && check?.failure !== "denied";
 
 /** Whether a guide is matched to a source's channels by itself: a tuner's own guide to that tuner's alone. */
 export const servesSource = (guide: AdminTvGuideSource, sourceId: string) =>
