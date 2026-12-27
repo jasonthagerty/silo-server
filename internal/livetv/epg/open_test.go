@@ -8,6 +8,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -189,4 +191,52 @@ func TestOpenerNamesTheServer(t *testing.T) {
 			t.Errorf("asked by %q, want %q", got, want)
 		}
 	}
+}
+
+// TestATunerGuideIsReadWithTheTunersCurrentKey pins that each download of a
+// tuner's own guide asks the tuner for its key again, and that no failure
+// tells the key.
+func TestATunerGuideIsReadWithTheTunersCurrentKey(t *testing.T) {
+	const credential = "auth+secret/"
+	var asked []string
+	status := http.StatusOK
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked = append(asked, r.URL.Query().Get("DeviceAuth"))
+		w.WriteHeader(status)
+		_, _ = io.WriteString(w, "<tv/>")
+	}))
+	t.Cleanup(server.Close)
+	livetvtest.AllowServers(t, server)
+	reads := 0
+	var tunerFails error
+	opener := &Opener{TunerGuideURL: server.URL + "/api/xmltv", TunerAuth: func(_ context.Context, id string) (livetv.Secret, error) {
+		reads++
+		return livetv.NewSecret(credential + id + strconv.Itoa(reads)), tunerFails
+	}}
+	config := livetv.GuideSourceConfig{TunerSourceID: "tuner-1"}
+	for range 2 {
+		body, err := opener.Open(t.Context(), config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = body.Close()
+	}
+	if want := []string{credential + "tuner-11", credential + "tuner-12"}; !slices.Equal(asked, want) {
+		t.Errorf("asked with %q; want the key read for each download, %q", asked, want)
+	}
+	fails := func(name, code string) {
+		t.Helper()
+		_, err := opener.Open(t.Context(), config)
+		if err == nil || FailureCode(err) != code || strings.Contains(err.Error(), "secret") {
+			t.Errorf("%s: %v; want %s without the key", name, err, code)
+		}
+	}
+	status = http.StatusForbidden
+	fails("a refused key", livetv.FailureDenied)
+	server.Close()
+	fails("a service that is gone", livetv.FailureUnreachable)
+	tunerFails = livetv.ErrNotFound
+	fails("a deleted tuner", livetv.FailureUnreachable)
+	tunerFails = livetv.ErrUnsupportedSource
+	fails("a tuner without a key", livetv.FailureDenied)
 }

@@ -139,7 +139,7 @@ export function calls(op: string) {
     );
 }
 
-export function open(entry: string) {
+export function open(entry: string | { pathname: string; state: unknown }) {
   const router = createMemoryRouter(
     [
       { path: "/admin/live/sources", element: <AdminTvSources /> },

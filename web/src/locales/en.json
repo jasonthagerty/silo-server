@@ -103777,6 +103777,12 @@
       "value": "File on server"
     }
   ],
+  "web.admin.tv.live.address.byTuner": [
+    {
+      "type": 0,
+      "value": "Tuner’s own guide"
+    }
+  ],
   "web.admin.tv.live.address.byWeb": [
     {
       "type": 0,
@@ -103969,6 +103975,28 @@
     {
       "type": 0,
       "value": "Tuner address"
+    }
+  ],
+  "web.admin.tv.live.address.tunerGuide": [
+    {
+      "type": 0,
+      "value": "Own guide of "
+    },
+    {
+      "type": 1,
+      "value": "name"
+    }
+  ],
+  "web.admin.tv.live.address.tunerGuideGone": [
+    {
+      "type": 0,
+      "value": "Own guide of a tuner that was removed"
+    }
+  ],
+  "web.admin.tv.live.address.tunerGuideHelp": [
+    {
+      "type": 0,
+      "value": "Silo downloads an HDHomeRun tuner’s guide from SiliconDust using the tuner’s current key."
     }
   ],
   "web.admin.tv.live.address.tunerHelp": [
@@ -104357,6 +104385,40 @@
             {
               "type": 0,
               "value": " channels have no guide data yet. Newly added, enabled, or matched channels populate in about 5 minutes, or immediately on guide refresh."
+            }
+          ]
+        }
+      },
+      "offset": 0,
+      "pluralType": "cardinal"
+    }
+  ],
+  "web.admin.tv.live.channels.guideBehindTuner": [
+    {
+      "type": 6,
+      "value": "count",
+      "options": {
+        "one": {
+          "value": [
+            {
+              "type": 1,
+              "value": "count_text"
+            },
+            {
+              "type": 0,
+              "value": " channel has no guide data yet. Newly added or matched channels populate at the next scheduled guide refresh, or sooner if you refresh the guide."
+            }
+          ]
+        },
+        "other": {
+          "value": [
+            {
+              "type": 1,
+              "value": "count_text"
+            },
+            {
+              "type": 0,
+              "value": " channels have no guide data yet. Newly added or matched channels populate at the next scheduled guide refresh, or sooner if you refresh the guide."
             }
           ]
         }
@@ -106781,6 +106843,12 @@
       "value": "Changes appear in the guide in about 5 minutes."
     }
   ],
+  "web.admin.tv.live.mapping.timingTuner": [
+    {
+      "type": 0,
+      "value": "Changes appear in the guide after its next scheduled refresh, or sooner if you refresh it."
+    }
+  ],
   "web.admin.tv.live.match.guideId": [
     {
       "type": 0,
@@ -106911,6 +106979,12 @@
     {
       "type": 0,
       "value": "Add source"
+    }
+  ],
+  "web.admin.tv.live.new.tunerGuide": [
+    {
+      "type": 0,
+      "value": "Also use this tuner’s own guide"
     }
   ],
   "web.admin.tv.live.new.tuners.added": [
@@ -108667,6 +108741,24 @@
     {
       "type": 0,
       "value": ". Listings appear in about 5 minutes."
+    }
+  ],
+  "web.admin.tv.live.suggest.pickedTuner": [
+    {
+      "type": 1,
+      "value": "name"
+    },
+    {
+      "type": 0,
+      "value": " mapped to "
+    },
+    {
+      "type": 1,
+      "value": "guide"
+    },
+    {
+      "type": 0,
+      "value": ". Listings appear after the next scheduled guide refresh, or sooner if you refresh the guide."
     }
   ],
   "web.admin.tv.live.suggest.reason.guideId": [

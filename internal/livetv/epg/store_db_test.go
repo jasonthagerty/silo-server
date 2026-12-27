@@ -98,6 +98,13 @@ func TestGuideSourceEditsAreBoundedDB(t *testing.T) {
 	source := f.guideSource("bounded", "guide.xml")
 	const address = "https://guide.example.test/guide.xml"
 	zero, tooShort, blank := time.Duration(0), 10*time.Minute, "  "
+	tuner, twelveHours, day := f.prefix+"tuner", 12*time.Hour, 24*time.Hour
+	f.exec(`INSERT INTO tv_sources (id, kind, name, enabled) VALUES ($1, 'tuner', $1, true)`, tuner)
+	t.Cleanup(func() { _, _ = f.pool.Exec(ctx, `DELETE FROM tv_sources WHERE id = $1`, tuner) })
+	ownGuide := livetv.GuideSourceConfig{TunerSourceID: tuner}
+	withFile, withHeader, onPrivate := ownGuide, ownGuide, ownGuide
+	withFile.Location.File, onPrivate.AllowPrivate = "x.xml", true
+	withHeader.Headers = map[string]livetv.Secret{"X-Token": livetv.NewSecret("t")}
 	for _, tc := range []struct {
 		field string
 		edit  livetv.GuideSourceEdit
@@ -113,6 +120,12 @@ func TestGuideSourceEditsAreBoundedDB(t *testing.T) {
 		{"headers", livetv.GuideSourceEdit{Config: &livetv.GuideSourceConfig{Location: livetv.Location{File: "x"}, Headers: map[string]livetv.Secret{"Host": livetv.NewSecret("guide.example.test")}}}},
 		{"name", livetv.GuideSourceEdit{Name: &blank}},
 		{"file", livetv.GuideSourceEdit{Config: &livetv.GuideSourceConfig{Location: livetv.Location{File: "../../etc/guide.xml"}}}},
+		{"tuner_source_id", livetv.GuideSourceEdit{Config: &withFile}},
+		{"tuner_source_id", livetv.GuideSourceEdit{Config: &withHeader}},
+		{"tuner_source_id", livetv.GuideSourceEdit{Config: &onPrivate}},
+		{"tuner_source_id", livetv.GuideSourceEdit{Config: &livetv.GuideSourceConfig{TunerSourceID: f.prefix + "missing"}}},
+		{"tuner_source_id", livetv.GuideSourceEdit{Config: &livetv.GuideSourceConfig{TunerSourceID: f.sourceID}}}, // a playlist
+		{"refresh_interval_seconds", livetv.GuideSourceEdit{Config: &ownGuide, RefreshInterval: &twelveHours}},
 	} {
 		_, err := f.store.UpdateGuideSource(ctx, source.ID, source.Revision, tc.edit)
 		if field, ok := errors.AsType[*livetv.FieldError](err); !ok || field.Field != tc.field {
@@ -123,6 +136,39 @@ func TestGuideSourceEditsAreBoundedDB(t *testing.T) {
 		t.Errorf("an interval of 0 (only when asked): %v", err)
 	}
 
+	// A tuner's own guide: one guide source a tuner, on its service's
+	// schedule, and never due while the tuner is off.
+	on, name := true, f.prefix+"own guide"
+	own, err := f.store.CreateGuideSource(ctx, livetv.GuideSourceEdit{Name: &name, Enabled: &on, Config: &ownGuide})
+	if err != nil || own.TunerSourceID != tuner || !own.TunerIdle || own.RefreshInterval != day {
+		t.Fatalf("a tuner's own guide = %+v, %v; want it read daily", own, err)
+	}
+	if config, _, err := f.store.Config(ctx, own.ID); err != nil || config.TunerSourceID != tuner {
+		t.Errorf("its stored config = %+v, %v", config, err)
+	}
+	other := f.guideSource("other", "guide.xml")
+	if _, err := f.store.UpdateGuideSource(ctx, other.ID, other.Revision, livetv.GuideSourceEdit{Config: &ownGuide}); !errors.Is(err, livetv.ErrTunerGuideInUse) {
+		t.Errorf("a second guide source for the tuner's guide: %v", err)
+	}
+	if _, err := f.store.UpdateGuideSource(ctx, own.ID, own.Revision, livetv.GuideSourceEdit{RefreshInterval: &twelveHours}); err == nil {
+		t.Error("a tuner's own guide takes a twelve hour interval")
+	}
+	if due, err := f.store.Due(ctx, f.now); err != nil || slices.Contains(due, own.ID) {
+		t.Errorf("before the tuner has a channel, due = %v, %v", due, err)
+	}
+	f.exec(`INSERT INTO tv_channels (id, source_id, source_channel_id, name) VALUES ($1, $1, $1, 'One')`, tuner)
+	for _, tunerOn := range []bool{false, true} {
+		f.exec(`UPDATE tv_sources SET enabled = $2 WHERE id = $1`, tuner, tunerOn)
+		if due, err := f.store.Due(ctx, f.now); err != nil || slices.Contains(due, own.ID) != tunerOn {
+			t.Errorf("with the tuner on %t, due = %v, %v", tunerOn, due, err)
+		}
+	}
+	// Sent again, the tuner it has is no new address.
+	f.exec(`UPDATE tv_epg_sources SET status = 'ok', last_refresh_at = now(), last_success_at = now(), published_generation = 1 WHERE id = $1`, own.ID)
+	if same, err := f.store.UpdateGuideSource(ctx, own.ID, own.Revision, livetv.GuideSourceEdit{Name: &name, Config: &ownGuide}); err != nil ||
+		same.ConfigGeneration != own.ConfigGeneration || same.LastRefreshAt == nil || same.Status != livetv.SourceOK {
+		t.Errorf("the same tuner sent again = %+v, %v; want nothing of the last refresh forgotten", same, err)
+	}
 }
 
 func TestGuideChannelsArePagedAndSearchedDB(t *testing.T) {

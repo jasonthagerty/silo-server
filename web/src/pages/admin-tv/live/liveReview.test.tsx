@@ -440,6 +440,58 @@ describe("guide timing", () => {
     ).toBeVisible();
   });
 
+  it("does not promise a tuner's own guide in minutes, nor read it again for a source just added", async () => {
+    const refresh = "POST /api/v2/admin/tv/guide-sources/{guide_source_id}/refresh";
+    const read = "2026-01-02T08:00:00.000Z";
+    serve({
+      [GET_SOURCE]: () =>
+        source({
+          channel_count: 1,
+          unmapped_count: 1,
+          last_success_at: "2026-01-02T09:00:00.000Z",
+        }),
+      [CHANNELS]: () => page([channel(1)]),
+      "GET /api/v2/admin/tv/guide-sources": () =>
+        page([
+          guideSource({ last_refresh_at: read, last_success_at: read }),
+          guideSource({
+            id: "own",
+            tuner_source_id: "s1",
+            last_refresh_at: read,
+            last_success_at: read,
+          }),
+          // Never read, and not asked for from here: the server reads it.
+          guideSource({ id: "another tuner's", tuner_source_id: "t1", status: "never_refreshed" }),
+        ]),
+      [refresh]: () => job("succeeded", { kind: "guide_refresh", target_id: "g1" }),
+    });
+    open({ pathname: "/admin/live/sources/s1", state: { justAdded: true } });
+
+    await waitFor(() => expect(calls(refresh)).toHaveLength(1));
+    expect(calls(refresh)[0]).toMatchObject({ path: { guide_source_id: "g1" } });
+    fireEvent.click(await screen.findByRole("button", { name: "Edit Channel 1" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText(/after its next scheduled refresh/)).toBeVisible();
+    // Asked for by hand, it is read with the others that can serve this source.
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(await screen.findByText(/populate at the next scheduled guide refresh/)).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Refresh guide now" }));
+    await waitFor(() => expect(calls(refresh)).toHaveLength(3));
+  });
+
+  it("speaks of minutes where only another tuner's own guide keeps to a day", async () => {
+    serve({
+      [GET_SOURCE]: () => source({ channel_count: 1, unmapped_count: 1 }),
+      [CHANNELS]: () => page([channel(1)]),
+      "GET /api/v2/admin/tv/guide-sources": () =>
+        page([guideSource(), guideSource({ id: "own", tuner_source_id: "t1" })]),
+    });
+    open("/admin/live/sources/s1");
+    fireEvent.click(await screen.findByRole("button", { name: "Edit Channel 1" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText(/in about 5 minutes/)).toBeVisible();
+  });
+
   it.each([
     ["was read before its channels came", "2026-01-02T08:00:00.000Z", true],
     ["was read since", "2026-01-02T10:00:00.000Z", false],

@@ -572,11 +572,18 @@ is off. The process checks the switch again within a minute and retries
 a failed read. Pending activation work is local memory. Scheduled passes
 recover coverage after restart.
 
-- Resetting to automatic matches the channel in the same request, with
-  `MatchGuide` over the stored guide channels (`TVLiveGuide.matchNow`).
+- Resetting an override or `off` to automatic matches the channel in the
+  same request, with `MatchGuide` over the stored guide channels
+  (`TVLiveGuide.matchNow`). The match is found before the mapping is
+  written, so the write keeps the upcoming programs when it is the guide
+  channel the station had, and deletes them when it is another or none.
+- Sending automatic for a station that is matched automatically changes its
+  placeholder alone. It keeps its match, programs and misses, and no guide is
+  asked.
 - An override asks its guide for a refresh. Resetting to automatic and
   importing new or returning stations on an enabled source ask every
-  enabled guide. `off` asks none.
+  enabled guide but another tuner's own. `off` asks none. No change asks for
+  a [tuner's own guide](#a-tuners-own-guide) that was read.
 - For individual channel activation, `epg.Store.GuideSourcesFor` asks the
   mapped source or, for unmatched channels, guides that have yet to publish
   their current configuration and guides listing the ID in any case.
@@ -595,7 +602,9 @@ recover coverage after restart.
   competing guide can win. Mapping changes take guide locks before channel
   locks, in ID order.
 
-`GuidePublisher.Publish` publishes only enabled, present live channels.
+`GuidePublisher.Publish` publishes only enabled, present live channels. A
+[tuner's own guide](#a-tuners-own-guide) also fills its tuner's channels that
+are off.
 It keeps the first program at each start and cuts overlaps at the next
 start. Rows cover the previous 48 hours and next 14 days. Matching a row
 by channel and start preserves its ID. Future shows missing from the
@@ -621,6 +630,67 @@ that time and never before half the interval has passed. An early refresh
 that brought nothing later rests the rule for seven days (`GuideEarlyRest`).
 A station that has run out counts with the end of its last listing, for as
 long as that listing is stored.
+
+### A tuner's own guide
+
+A guide source that names a tuner (`GuideSourceConfig.TunerSourceID`) calls
+out less often than another:
+
+- `tv_epg_sources.tuner_read_at` is when the server last began to read the
+  guide's document, unless none came. The server by itself reads the guide no
+  sooner than 20 hours after it (`GuideSource.ReadableByItself`).
+- Its interval is 24 hours unless set, and otherwise 0 or 20 hours to seven
+  days, counted from `tuner_read_at`. `GuideSource.NextRefresh` moves each
+  refresh by up to four hours either way. The offset is a hash of the source
+  ID and that time, so every server gets the same.
+- A refresh stores the time before it downloads. If that write fails, it
+  downloads nothing. A document that came counts whatever became of it: held,
+  without channels, malformed, past a bound or not published. So does a read
+  that was lost when its server crashed. If that was the first read, the guide
+  is read again by the schedule even with interval 0, or for a channel change
+  once the 20 hours are over.
+- A refresh that got no document puts the time before it back, unless another
+  refresh stored its own meanwhile, and the usual retry steps apply. That is a
+  tuner that does not answer (`unreachable`) or gives no `DeviceAuth`
+  (`denied`), a service that is out of reach, a transfer cut off partway and a
+  server that shuts down. When two refreshes overlap and neither gets a
+  document, the time of the first can stay, and the guide then waits as if it
+  had been read.
+- A refresh the server asked for (`RefreshGuideSourceByItself`) decides when
+  it gets its turn, and stores its time only over the one it read
+  (`Store.moveTunerRead`). Of several that begin at once, on any server, one
+  downloads the guide and the others read nothing. The scheduled task runs
+  each firing on one server, but any server may act on a channel change.
+- An administrator's refresh always reads, also beside another. The time it
+  stores holds the server back as any other does.
+- Three actions clear the time, so that the server reads the guide at once:
+  saving another address for the guide source, deleting the guide source and
+  adding it again, and restoring a backup. After a restore, a guide with
+  interval 0 that never published waits for a channel change instead.
+- `NextEarly` plans no early refresh for it. The guide reaches only two or
+  three days ahead.
+- It is matched only to the channels of its own tuner
+  (`GuideSource.Serves`), since "5.1" of another source is another station.
+  Only an override maps a channel of another source to it, and new stations
+  of another source ask nothing of it.
+- It stores the programs of every channel of its tuner that it matches, on or
+  off (`GuideSource.Stores`). A channel turned on shows its listings at once.
+  Viewers read nothing of a channel that is off and are told of no change.
+  Saving another address deletes the programs of the channels that are off,
+  which no refresh from that address replaces.
+- Once the guide was read, no channel change asks for it
+  (`GuideRequests.Request`). A channel that is new or newly mapped has no
+  stored programs, and waits for the schedule or an administrator's refresh.
+- A new tuner guide that is on is read as soon as it was saved and its tuner
+  has channels. The web admin asks for no refresh by itself.
+- While the tuner source is turned off, has no channels or was deleted, the
+  server does not read the guide by itself. What is published stays, and no
+  retry is announced. An administrator's refresh still tries. Turning the
+  tuner back on makes the guide due by its usual schedule.
+- A tuner source given another device keeps its guide source. The guide
+  follows at the next refresh, scheduled or by hand.
+- Its document is refused past 32 MiB unpacked, 2,000 channels or 100,000
+  programs (`tunerGuideLimits`).
 
 ### Time without a listing
 
@@ -2158,10 +2228,11 @@ channel out. It is rebuilt from refreshes and left out of backups.
   A matching live source ID can supply its address. A source without
   one comes back disabled with `config_present: false`.
 - Locators and guide channel lists are rebuilt from source refreshes.
-  A restore marks each guide that had been published as never read. While live
-  channels are on, the refresh task reads an enabled one with an address at its
-  next look, even on a manual schedule, and tries again after a failure until
-  one read works. `SourceStore.MissingLocators` also finds present channels
+  A restore marks each guide that had been published as never read, and
+  clears `tuner_read_at` of every [tuner's own guide](#a-tuners-own-guide). While
+  live channels are on, the refresh task reads an enabled one with an address
+  at its next look, even on a manual schedule, and tries again after a failure
+  until one read works. `SourceStore.MissingLocators` also finds present channels
   waiting for their new generation. A channel awaiting recovery can remain
   visible. Starting without a usable locator returns
   `503 dependency_unavailable`.

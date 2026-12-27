@@ -7024,7 +7024,7 @@ export interface paths {
       cookie?: never;
     };
     get?: never;
-    /** Set a live channel's guide mapping: a guide channel chosen by hand, no guide at all, or back to automatic matching. If-Match takes the channel's validator. The change shows in the guide once the guide source has been read again: the server queues that refresh itself, at most once every five minutes a guide source, so it is usually a matter of minutes and never longer than the guide source's own schedule. A scheduled channel has no guide mapping and answers 422. */
+    /** Set a live channel's guide mapping: a guide channel chosen by hand, no guide at all, or back to automatic matching. If-Match takes the channel's validator. The change shows in the guide once the guide source has been read again: the server queues that refresh itself, at most once every five minutes a guide source, so it is usually a matter of minutes, and never longer than the guide source's own schedule. A tuner's own guide that was read is not queued: the change waits for that guide's next scheduled refresh or an administrator's refresh. A scheduled channel has no guide mapping and answers 422. */
     put: operations["putAdminTVChannelGuide"];
     post?: never;
     delete?: never;
@@ -7304,7 +7304,7 @@ export interface paths {
     /** List the guide sources: guide documents an operator supplies for live channels. A server holds at most 10. */
     get: operations["listAdminTVGuideSources"];
     put?: never;
-    /** Add a guide source: an XMLTV document the server fetches from an address or reads from its TV import directory. It is created turned off; refresh it to read it. The address is stored encrypted and never returned. An eleventh answers 409. */
+    /** Add a guide source: an XMLTV document the server fetches from an address or reads from its TV import directory, or a tuner's own guide (tuner_source_id). It is created turned off; refresh it to read it. The address is stored encrypted and never returned. An eleventh answers 409, and so does a second one for one tuner's own guide. */
     post: operations["createAdminTVGuideSource"];
     delete?: never;
     options?: never;
@@ -7327,7 +7327,7 @@ export interface paths {
     delete: operations["deleteAdminTVGuideSource"];
     options?: never;
     head?: never;
-    /** Change a guide source; omitted members keep their values. url or file replaces the whole address, headers and allow_private with it, and takes effect at the next refresh; headers or allow_private without url or file answers 422, since the stored address cannot be read back to keep it. */
+    /** Change a guide source; omitted members keep their values. url, file or tuner_source_id replaces the whole address, headers and allow_private with it, and takes effect at the next refresh; headers or allow_private without url or file answers 422, since the stored address cannot be read back to keep it. A tuner whose own guide another guide source reads answers 409. */
     patch: operations["updateAdminTVGuideSource"];
     trace?: never;
   };
@@ -7566,7 +7566,7 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /** Turn channels of one live source on or off at once: every channel of the source (all), the channels of some groups (groups, up to 500), some channels by id (channel_ids, up to 10,000), or the channels a filter of listAdminTVSourceChannels keeps (filter); exactly one of them. With all, groups or filter, expected_matched, the count the caller was shown, makes the switch refuse (409, errors[0].code count_changed) when it would select a different number now. It is one write, recorded in the audit log as one update of the source (its enabled count), and answers how many channels it selected and changed. Viewers see the change as with any channel edit; a channel turned off leaves every lineup and its sessions end. A channel turned on gets its programs from a guide refresh the server queues itself, at most once every five minutes a guide source. While live channels are turned off the switch is stored at once, and the guide refreshes wait until live channels are turned on. */
+    /** Turn channels of one live source on or off at once: every channel of the source (all), the channels of some groups (groups, up to 500), some channels by id (channel_ids, up to 10,000), or the channels a filter of listAdminTVSourceChannels keeps (filter); exactly one of them. With all, groups or filter, expected_matched, the count the caller was shown, makes the switch refuse (409, errors[0].code count_changed) when it would select a different number now. It is one write, recorded in the audit log as one update of the source (its enabled count), and answers how many channels it selected and changed. Viewers see the change as with any channel edit; a channel turned off leaves every lineup and its sessions end. A channel turned on gets its programs from a guide refresh the server queues itself, at most once every five minutes a guide source; the listings of a tuner's own guide are stored for that tuner's channels while they are off, and show at once. While live channels are turned off the switch is stored at once, and the guide refreshes wait until live channels are turned on. */
     post: operations["switchAdminTVSourceChannels"];
     delete?: never;
     options?: never;
@@ -32647,7 +32647,7 @@ export interface components {
        */
       guide_source_id?: string;
       /**
-       * @description override: use guide_source_id and channel_key, whatever a refresh would match. off: the channel has no guide. auto: forget the choice and match at once by guide id, then by name, as every refresh does
+       * @description override: use guide_source_id and channel_key, whatever a refresh would match. off: the channel has no guide. auto: forget the choice and match at once by guide id, then by name, as every refresh does; a channel matched so already keeps its match
        * @enum {string}
        */
       match: "override" | "off" | "auto";
@@ -33378,7 +33378,7 @@ export interface components {
       name: string;
       /**
        * Format: date-time
-       * @description While status is failed: when the server tries again by itself, 5, 15, 30 and then 60 minutes after a failure and never later than refresh_interval_seconds after it. A time that has passed means a try is due or running. Absent when nothing is scheduled: the source is off, or refresh_interval_seconds is 0
+       * @description While status is failed: when the server tries again by itself, 5, 15, 30 and then 60 minutes after a failure and never later than refresh_interval_seconds after it. A time that has passed means a try is due or running. Absent when nothing is scheduled: the source is off, or refresh_interval_seconds is 0. A tuner's own guide is tried no sooner than the refresh planned after the last document the server got, usable or not, and not at all while its tuner is off or deleted
        */
       next_retry_at?: string;
       /** Format: int64 */
@@ -33403,6 +33403,11 @@ export interface components {
         | "shrank"
         | "expired";
       /**
+       * @description The tuner source whose own guide this is. Absent for a guide read from an address or a file
+       * @example 1
+       */
+      tuner_source_id?: string;
+      /**
        * Format: date-time
        * @description RFC 3339 instant in UTC with millisecond precision
        */
@@ -33421,9 +33426,14 @@ export interface components {
       name?: string;
       /**
        * Format: int64
-       * @description 0, or 900 to 604800; 43200 when a new source omits it
+       * @description 0, or 900 to 604800; 43200 when a new source omits it. A tuner's own guide takes 0, or 72000 to 604800, 86400 when omitted, and each refresh falls up to four hours sooner or later than that, never within 20 hours of the last
        */
       refresh_interval_seconds?: number;
+      /**
+       * @description In place of url and file: the tuner source whose own guide is read. The server downloads it from SiliconDust with the key the tuner has at that time. Takes no headers and no allow_private. A second guide source for one tuner's guide answers 409
+       * @example 1
+       */
+      tuner_source_id?: string;
       /**
        * Format: uri
        * @description An http or https address the server fetches. Write-only: answers return only its scheme, host and port, as address_origin
@@ -123128,6 +123138,15 @@ export interface operations {
       };
       /** @description Request Timeout */
       408: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Conflict */
+      409: {
         headers: {
           [name: string]: unknown;
         };

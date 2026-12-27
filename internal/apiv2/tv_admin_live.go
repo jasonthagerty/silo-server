@@ -196,6 +196,7 @@ type AdminTVGuideSource struct {
 	ConfigPresent          bool                    `json:"config_present"`
 	AddressOrigin          string                  `json:"address_origin,omitempty" doc:"The scheme, host and port of the stored address, to tell which provider or device it is. The rest of the address, which can hold account details, is never returned. Absent for a file, and when no address is stored" example:"https://lists.example"`
 	AddressFile            string                  `json:"address_file,omitempty" doc:"The file the source is read from, by its path inside the server's TV import directory. Absent for a web address, and when no address is stored" example:"lists/home.m3u"`
+	TunerSourceID          ID                      `json:"tuner_source_id,omitempty" doc:"The tuner source whose own guide this is. Absent for a guide read from an address or a file"`
 	RefreshIntervalSeconds int                     `json:"refresh_interval_seconds"`
 	Status                 string                  `json:"status" enum:"never_refreshed,ok,failed,held" doc:"A held refresh would remove most channels or programs, or replace future shows with an expired schedule. The held field gives the counts."`
 	StatusCode             string                  `json:"status_code,omitempty" enum:"unreachable,denied,blocked_address,unsupported_format,too_large,no_channels,file_not_found,store_failed,shrank,expired"`
@@ -204,7 +205,7 @@ type AdminTVGuideSource struct {
 	LastSuccessAt          *Instant                `json:"last_success_at,omitempty" doc:"When a refresh was last read and applied: how old the listings the server has are. A refresh that failed or was held does not move it. Absent when none was applied since the server began to record it"`
 	FailingSince           *Instant                `json:"failing_since,omitempty" doc:"When the first of the refreshes that have failed in a row did. Absent while status is not failed"`
 	ConsecutiveFailures    int                     `json:"consecutive_failures,omitempty" minimum:"1" doc:"How many refreshes in a row have failed, those an administrator started included. Absent while status is not failed"`
-	NextRetryAt            *Instant                `json:"next_retry_at,omitempty" doc:"While status is failed: when the server tries again by itself, 5, 15, 30 and then 60 minutes after a failure and never later than refresh_interval_seconds after it. A time that has passed means a try is due or running. Absent when nothing is scheduled: the source is off, or refresh_interval_seconds is 0"`
+	NextRetryAt            *Instant                `json:"next_retry_at,omitempty" doc:"While status is failed: when the server tries again by itself, 5, 15, 30 and then 60 minutes after a failure and never later than refresh_interval_seconds after it. A time that has passed means a try is due or running. Absent when nothing is scheduled: the source is off, or refresh_interval_seconds is 0. A tuner's own guide is tried no sooner than the refresh planned after the last document the server got, usable or not, and not at all while its tuner is off or deleted"`
 	MissingFile            string                  `json:"missing_file,omitempty" doc:"With status_code file_not_found: the file that is not there, by its path inside the server's TV import directory (import_dir in getAdminTVSettings). Never an address" example:"lists/channels.txt"`
 	ChannelsLost           *int                    `json:"channels_lost,omitempty" minimum:"0" doc:"Of the last applied refresh: live channels that had listings from this guide before it and are not in what it read. Each keeps the listings it had until they run out, or until several refreshes in a row leave it out. Absent when no refresh was applied since the server began to count"`
 	ChannelsGained         *int                    `json:"channels_gained,omitempty" minimum:"0" doc:"Of the last applied refresh: live channels that got listings from this guide and had none from it before. Absent as channels_lost is"`
@@ -216,18 +217,19 @@ type AdminTVGuideSource struct {
 
 // AdminTVGuideSourceBody creates a guide source, or changes the members it
 // carries. The address is one thing: url or file, with headers and
-// allow_private. Sending url or file replaces all of it, and since headers
-// are never returned they must be sent again with a new address. headers or
-// allow_private without url or file is refused, because the stored address
-// cannot be read back to keep it.
+// allow_private, or tuner_source_id alone. Sending one of the three replaces
+// all of it, and since headers are never returned they must be sent again
+// with a new address. headers or allow_private without url or file is
+// refused, because the stored address cannot be read back to keep it.
 type AdminTVGuideSourceBody struct {
 	Name *string `json:"name,omitempty" minLength:"1" maxLength:"200" doc:"Required to create"`
 	// Created turned off unless this says otherwise.
 	Enabled *bool `json:"enabled,omitempty"`
 	AdminTVLocation
+	TunerSourceID          ID                `json:"tuner_source_id,omitempty" maxLength:"64" doc:"In place of url and file: the tuner source whose own guide is read. The server downloads it from SiliconDust with the key the tuner has at that time. Takes no headers and no allow_private. A second guide source for one tuner's guide answers 409"`
 	Headers                map[string]string `json:"headers,omitempty" maxProperties:"16" doc:"Write-only"`
 	AllowPrivate           *bool             `json:"allow_private,omitempty"`
-	RefreshIntervalSeconds *int              `json:"refresh_interval_seconds,omitempty" minimum:"0" maximum:"604800" doc:"0, or 900 to 604800; 43200 when a new source omits it"`
+	RefreshIntervalSeconds *int              `json:"refresh_interval_seconds,omitempty" minimum:"0" maximum:"604800" doc:"0, or 900 to 604800; 43200 when a new source omits it. A tuner's own guide takes 0, or 72000 to 604800, 86400 when omitted, and each refresh falls up to four hours sooner or later than that, never within 20 hours of the last"`
 }
 
 // AdminTVGuideChannel is a channel as a guide document lists it.
@@ -238,7 +240,7 @@ type AdminTVGuideChannel struct {
 
 // AdminTVChannelGuideBody sets one channel's guide mapping.
 type AdminTVChannelGuideBody struct {
-	Match              string `json:"match" enum:"override,off,auto" doc:"override: use guide_source_id and channel_key, whatever a refresh would match. off: the channel has no guide. auto: forget the choice and match at once by guide id, then by name, as every refresh does"`
+	Match              string `json:"match" enum:"override,off,auto" doc:"override: use guide_source_id and channel_key, whatever a refresh would match. off: the channel has no guide. auto: forget the choice and match at once by guide id, then by name, as every refresh does; a channel matched so already keeps its match"`
 	GuideSourceID      ID     `json:"guide_source_id,omitempty" doc:"Required with override"`
 	ChannelKey         string `json:"channel_key,omitempty" maxLength:"512" doc:"Required with override"`
 	PlaceholderSeconds *int   `json:"placeholder_seconds,omitempty" minimum:"0" maximum:"86400" doc:"0, or 60 to 86400; the channel keeps its value when omitted"`
@@ -516,10 +518,10 @@ func adminTVGuideSourceOf(ctx context.Context, s livetv.GuideSource) AdminTVGuid
 	return AdminTVGuideSource{
 		Held: held,
 		ID:   ID(s.ID), ETag: adminTVGuideSourceTag(ctx, s).String(), Name: s.Name, Enabled: s.Enabled, ConfigPresent: s.ConfigPresent, AddressOrigin: s.AddressOrigin, AddressFile: s.AddressFile,
-		RefreshIntervalSeconds: int(s.RefreshInterval / time.Second), Status: string(s.Status), StatusCode: s.StatusCode,
+		TunerSourceID: ID(s.TunerSourceID), RefreshIntervalSeconds: int(s.RefreshInterval / time.Second), Status: string(s.Status), StatusCode: s.StatusCode,
 		LastRefreshAt: instantPtr(s.LastRefreshAt), ChannelCount: s.ChannelCount, ProgramCount: s.ProgramCount,
 		LastSuccessAt: instantPtr(s.LastSuccessAt), FailingSince: instantPtr(s.FailingSince), ConsecutiveFailures: s.Failures,
-		NextRetryAt: instantPtr(s.NextRetryAt(s.Status, s.Enabled && s.ConfigPresent, s.LastRefreshAt, s.RefreshInterval)), MissingFile: s.MissingFile,
+		NextRetryAt: instantPtr(s.RetryAt()), MissingFile: s.MissingFile,
 		ChannelsLost: s.ChannelsLost, ChannelsGained: s.ChannelsGained,
 		CreatedAt: NewInstant(s.CreatedAt), UpdatedAt: NewInstant(s.UpdatedAt),
 	}
@@ -650,21 +652,25 @@ func (b AdminTVSourcePatch) edit() livetv.SourceEdit {
 }
 
 // edit is the body as the service takes it. An address is replaced only
-// whole: a body that names a url or a file gives a new config, and one that
-// names neither keeps the stored one untouched.
+// whole: a body that names a url, a file or a tuner gives a new config, and
+// one that names none keeps the stored one untouched.
 func (b AdminTVGuideSourceBody) edit() (livetv.GuideSourceEdit, *Problem) {
 	edit := livetv.GuideSourceEdit{Name: b.Name, Enabled: b.Enabled, RefreshInterval: adminTVSeconds(b.RefreshIntervalSeconds)}
 	if p := b.problem(locationBody); p != nil {
 		return livetv.GuideSourceEdit{}, p
 	}
-	if b.URL != "" || b.File != "" {
-		edit.Config = &livetv.GuideSourceConfig{Location: b.location(), Headers: adminTVHeaders(b.Headers), AllowPrivate: b.AllowPrivate != nil && *b.AllowPrivate}
+	if b.URL != "" || b.File != "" || b.TunerSourceID != "" {
+		edit.Config = &livetv.GuideSourceConfig{TunerSourceID: string(b.TunerSourceID), Location: b.location(), Headers: adminTVHeaders(b.Headers), AllowPrivate: b.AllowPrivate != nil && *b.AllowPrivate}
 	}
 	return edit, nil
 }
 
 func (b AdminTVGuideSourceBody) problem(at string) *Problem {
 	switch {
+	case b.TunerSourceID != "":
+		if b.URL != "" || b.File != "" || len(b.Headers) > 0 || b.AllowPrivate != nil {
+			return validationProblem(at+".tuner_source_id", codeInvalid, "a tuner's own guide takes no url, file, headers or allow_private")
+		}
 	case b.URL != "" && b.File != "":
 		return validationProblem(at+".file", codeInvalid, "send url or file, not both")
 	case b.URL == "" && b.File == "" && (len(b.Headers) > 0 || b.AllowPrivate != nil):

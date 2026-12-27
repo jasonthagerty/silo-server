@@ -38,8 +38,14 @@ type GuideSource struct {
 	Enabled       bool
 	ConfigPresent bool
 	// AddressOrigin and AddressFile are as Source has them.
-	AddressOrigin    string
-	AddressFile      string
+	AddressOrigin string
+	AddressFile   string
+	// TunerSourceID is the tuner source whose own guide this is, set where
+	// AddressOrigin is; empty for any other guide. TunerIdle says that source
+	// is turned off or deleted, or has no channels yet: the server then reads
+	// the guide only when an administrator asks.
+	TunerSourceID    string
+	TunerIdle        bool
 	ConfigGeneration int64
 	// PublishedGeneration is the config generation whose programs are in
 	// the timeline now.
@@ -53,6 +59,11 @@ type GuideSource struct {
 	Held *HeldRefresh
 	// LastRefreshAt is the last refresh, whatever came of it.
 	LastRefreshAt *time.Time
+	// TunerReadAt is when the server last began to read a tuner guide's
+	// document, unless none came: nil while the tuner has given none. It is
+	// stored before the download and put back when no document came, so a read
+	// that was lost with its server counts too.
+	TunerReadAt *time.Time
 	RefreshHealth
 	GuideEarly
 	// ChannelsLost and ChannelsGained are the last applied refresh's
@@ -71,9 +82,13 @@ type GuideSource struct {
 // GuideSourceConfig is where a guide document is read from; stored
 // encrypted in tv_epg_sources.config_ciphertext.
 type GuideSourceConfig struct {
-	Location     Location
-	Headers      map[string]Secret
-	AllowPrivate bool
+	// TunerSourceID, in place of a Location, is the tuner source whose own
+	// guide is read (ValidateGuideConfig). The key that guide needs is read
+	// from the tuner at each refresh and never kept.
+	TunerSourceID string
+	Location      Location
+	Headers       map[string]Secret
+	AllowPrivate  bool
 }
 
 // GuideSourceEdit creates or changes a guide source; nil keeps.
@@ -294,13 +309,16 @@ type MappableChannel struct {
 	// TakenFrom is the guide source another took the channel from in that
 	// way, which has it back once it lists it again.
 	TakenFrom string
+	// Foreign is a channel of another live source than the tuner whose own
+	// guide is matched (GuideSource.MarkForeign): only an override maps it.
+	Foreign bool
 }
 
 // OpenTo reports whether a refresh of a guide source may match the channel
 // by its guide id, and by its name (rules 1 and 2 of MatchGuide).
 func (c MappableChannel) OpenTo(guideSourceID string) (byID, byName bool) {
 	switch current := c.Current; {
-	case current.Match == GuideMatchOverride, current.Match == GuideMatchOff:
+	case c.Foreign, current.Match == GuideMatchOverride, current.Match == GuideMatchOff:
 		return false, false
 	case current.GuideSourceID == "", current.GuideSourceID == guideSourceID, c.TakenFrom == guideSourceID, current.Match == GuideMatchSharedID:
 		return true, true
@@ -376,6 +394,9 @@ const SharedIDAbsentFor = 7 * 24 * time.Hour
 //
 // Guide channels no lineup channel maps to are not an error and publish
 // nothing.
+//
+// A tuner's own guide matches the channels of its tuner alone: one that is
+// Foreign is let go if this source had matched it, and else stays as it is.
 func MatchGuide(guideSourceID string, channels []MappableChannel, guide []GuideChannel) map[string]GuideMapping {
 	x := newGuideIndex(guide)
 	out := make(map[string]GuideMapping, len(channels))
@@ -386,6 +407,12 @@ func MatchGuide(guideSourceID string, channels []MappableChannel, guide []GuideC
 	// match (OpenTo): they stay as they were if it does not.
 	var elsewhere []int
 	for i, c := range channels {
+		if c.Foreign && c.Current.GuideSourceID == guideSourceID && c.Current.Match != GuideMatchOverride {
+			mapping := c.Current
+			mapping.GuideSourceID, mapping.ChannelKey, mapping.Match = "", "", GuideMatchNone
+			out[c.ID] = mapping
+			continue
+		}
 		mapping := x.match(guideSourceID, c)
 		if x.weaker(mapping, c.Current) && x.keeps(guideSourceID, c) {
 			// Judged when its guide channel was last listed: there is
@@ -587,7 +614,9 @@ type GuideChannelPage struct {
 	More bool
 }
 
-// PublishResult is what a publication wrote.
+// PublishResult is what a publication wrote for the channels that are on: what
+// it stores for those of a tuner that are off (GuideSource.Stores) is not
+// counted.
 type PublishResult struct {
 	Channels, Programs int
 	// Capped counts programs left out by MaxProgramsPerChannelDay.
@@ -645,4 +674,8 @@ type GuideRefresher interface {
 	// Refresh reads a guide source and publishes it; force publishes it
 	// past the shrink gate (ShouldHoldGuide), for this read only.
 	Refresh(ctx context.Context, guideSourceID string, force bool) (PublishResult, error)
+	// RefreshByItself is Refresh as the server asks for it, not an
+	// administrator: ErrGuideNotDue, with nothing read, for a tuner guide
+	// that may not be read yet (GuideSource.ReadableByItself).
+	RefreshByItself(ctx context.Context, guideSourceID string) (PublishResult, error)
 }

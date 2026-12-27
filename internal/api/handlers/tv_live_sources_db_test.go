@@ -375,7 +375,7 @@ func (g *guideStub) GetGuideSource(context.Context, string) (livetv.GuideSource,
 	return livetv.GuideSource{ID: "guide-1", Enabled: true}, nil
 }
 
-func (g *guideStub) RefreshGuideSource(context.Context, string) (livetv.Job, error) {
+func (g *guideStub) RefreshGuideSourceByItself(context.Context, string) (livetv.Job, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.refreshes++

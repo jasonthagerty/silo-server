@@ -38,7 +38,7 @@ import { isBadChannelNumber, knownProgramKind } from "../tvDrafts";
 import { TvFieldError } from "../tvPresentation";
 import { useSingleFlight } from "../useGuardedEditor";
 import { SUGGESTION_REASON, useGuideSuggestions } from "./guideSuggestions";
-import { hasGuide } from "./liveLogic";
+import { hasGuide, hasTunerGuide } from "./liveLogic";
 import { useAdminTvGuideChannels } from "./liveQueries";
 import { matchReason, matchText } from "./liveText";
 
@@ -94,6 +94,7 @@ const guideInputsOf = (channel: AdminTvSourceChannel, usable: readonly AdminTvGu
  */
 export function ChannelEditDialog({
   channel,
+  source,
   guideSources,
   numberMode = "source",
   onClose,
@@ -101,6 +102,8 @@ export function ChannelEditDialog({
   reread,
 }: {
   channel: AdminTvSourceChannel;
+  /** The id of the source that lists the channel. */
+  source: string;
   guideSources: readonly AdminTvGuideSource[];
   /** How the channel's source numbers it: the source's number is offered in `source` mode alone. */
   numberMode?: AdminTvSource["number_mode"];
@@ -416,7 +419,17 @@ export function ChannelEditDialog({
                 </label>
               ))}
               <p className="text-muted-foreground text-xs">
-                {t("web.admin.tv.live.mapping.timing")}
+                {t(
+                  hasTunerGuide(
+                    choice === "override"
+                      ? usable.filter((guide) => guide.id === guideSourceId)
+                      : usable,
+                    source,
+                    choice === "override" ? guideSourceId : undefined,
+                  )
+                    ? "web.admin.tv.live.mapping.timingTuner"
+                    : "web.admin.tv.live.mapping.timing",
+                )}
               </p>
             </fieldset>
 

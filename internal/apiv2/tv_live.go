@@ -184,6 +184,8 @@ func liveProblem(err error, what string) *Problem {
 		return NewProblem(TypeConflict, "The server holds as many of these as it allows; delete one first.")
 	case errors.Is(err, livetv.ErrDeviceInUse):
 		return NewProblem(TypeConflict, "Another source is already this tuner device.")
+	case errors.Is(err, livetv.ErrTunerGuideInUse):
+		return NewProblem(TypeConflict, "Another guide source already reads this tuner's own guide.")
 	case errors.Is(err, livetv.ErrServerStopping):
 		return NewProblem(TypeDependencyUnavailable, "The channel could not be started on this server right now.").WithRetryAfter(1)
 	case errors.Is(err, livetv.ErrNotAvailable):

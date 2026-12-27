@@ -47,10 +47,13 @@ type GuideSuggestion struct {
 // SuggestionFor is the lineup channel suggestions are for: its name, the
 // guide id its playlist entry gives, and the guide source on which matching
 // found that id shared with unrelated channels (GuideMatchSharedID), if any.
+// NotByID are the guide sources its guide id says nothing of: another
+// tuner's own guides (GuideSource.Serves).
 type SuggestionFor struct {
 	Name     string
 	GuideID  string
 	SharedIn string
+	NotByID  []string
 }
 
 // GuideNames is one guide source's channels as suggestions read them, each
@@ -264,7 +267,7 @@ func SuggestGuideChannels(c SuggestionFor, limit int, guides ...*GuideNames) []G
 			found = append(found, ranked{GuideSuggestion: GuideSuggestion{GuideSourceID: guide.guideSourceID, ChannelKey: g.key,
 				DisplayNames: g.names, Reason: reason}, tier: tier, distance: distance, guide: gi})
 		}
-		if id != "" {
+		if id != "" && !slices.Contains(c.NotByID, guide.guideSourceID) {
 			for _, i := range guide.keyed(id) {
 				if guide.refusesID(i, parsed, c.SharedIn) {
 					add(i, 3, 0, GuideSuggestedSharedID)

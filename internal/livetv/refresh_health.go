@@ -103,6 +103,10 @@ func (g GuideSource) NextEarly(ends []time.Time, now time.Time) GuideEarly {
 	}
 	until := ends[(len(ends)-1)/guideEarlyShare]
 	next.ListingsUntil = &until
+	if g.TunerSourceID != "" {
+		// Its service asks not to be read more often than the schedule does.
+		return next
+	}
 	if early := g.EarlyRefreshAt; early != nil && !now.Before(*early) && g.LastRefreshAt != nil && now.Before(g.LastRefreshAt.Add(g.RefreshInterval)) {
 		// This was the early one: the next is the planned one.
 		if g.ListingsUntil != nil && !until.After(g.ListingsUntil.Add(GuideEarlyBefore)) {

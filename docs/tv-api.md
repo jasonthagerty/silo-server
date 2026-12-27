@@ -2780,6 +2780,28 @@ regardless of file name or suffix, including an HTTP gzip response around a
 gzip file. It unpacks up to two gzip layers in all, with limits of 64 MiB per
 compressed layer and 512 MiB for the XML.
 
+Instead of `url` or `file`, a guide source can send `tuner_source_id`, the ID
+of a tuner source, to read that HDHomeRun's own guide. The server downloads it
+from SiliconDust with the key the tuner has at that time, which it never
+stores or returns. Such a source answers `tuner_source_id` in place of an
+address and takes no `headers` or `allow_private`. An ID that names no tuner
+source answers `422`, and a second guide source for the same tuner `409`.
+`refresh_interval_seconds` is 86400 unless set, and otherwise 0 or 72000 to
+604800. Each refresh falls up to four hours sooner or later, never within 20
+hours of the last document the server got, also when it could not use that
+document. Only a refresh that got none is tried again sooner. A manual refresh
+reads the guide at once. Saving another address, deleting and adding the guide
+source again, and restoring a backup each let the server read at once too. The
+first read follows as soon as the guide source is on and its tuner has
+channels. While the tuner source is off or has no channels, or once it was
+deleted, only a manual refresh reads the guide.
+
+Such a guide is matched by itself to its tuner's channels alone, and stores
+their listings while they are off, so a channel turned on shows them at once. A
+channel that is new or newly mapped waits for the next refresh. Sending the
+`tuner_source_id` a guide source already has changes nothing. A tuner source
+given another device brings that device's guide at the next refresh.
+
 Replacing the configuration clears the last result and sets
 `status: "never_refreshed"`. An enabled channel source queues a fresh
 read even with a zero refresh interval. Reenabling a source with pending
@@ -2832,7 +2854,9 @@ with `PUT /api/v2/admin/tv/channels/{channel_id}/guide`, which refuses
 channel answers `404`. `match` `auto` forgets the choice and matches the
 channel at once, by its guide id and then by its name, from what the guide
 sources that are on listed when they were last read; the answer says how it
-was matched. Its programs come with the next guide refresh.
+was matched. Its programs come with the next guide refresh, or stay when it is
+matched to the guide channel it had. For a channel that is matched
+automatically already, `auto` changes `placeholder_seconds` alone.
 
 **Refresh health.** A source and a guide source say how their refreshes go.
 `last_refresh_at` is the last attempt, whatever came of it, and
@@ -2840,7 +2864,10 @@ was matched. Its programs come with the next guide refresh.
 `status` is `failed`, `failing_since` is when the run of failures began,
 `consecutive_failures` its length and `next_retry_at` when the server tries
 again: 5, 15, 30 and then 60 minutes after a failure, never later than the
-normal interval, and not at all while the source is off or its interval is 0.
+normal interval, and not at all while the source is off or its interval is 0. A
+tuner's own guide has none while its tuner is off or gone, and is tried no
+sooner than the refresh planned after the last document the server got, usable
+or not.
 With `status_code` `file_not_found`, `missing_file` is the file's path inside
 the import directory, never an address. A guide source's `channels_lost` and
 `channels_gained` say how many live channels lost or got their listings in the

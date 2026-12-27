@@ -205,7 +205,8 @@ export function heldText(t: Translate, held: HeldRead, guide: boolean): string {
 }
 
 /** The fields the server names when it refuses where a source is read from. */
-export const ADDRESS_FIELD = /^(playlist|tuner)(\.|$)|^(url|file|headers|allow_private)$/;
+export const ADDRESS_FIELD =
+  /^(playlist|tuner)(\.|$)|^(url|file|headers|allow_private|tuner_source_id)$/;
 
 /**
  * The server's refusal of where a source is read from, by the field it names,

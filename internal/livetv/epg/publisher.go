@@ -149,8 +149,12 @@ func equalInt(a, b *int) bool {
 }
 
 // mappedChannel is a channel a publication writes, by the guide channel
-// it is mapped to.
-type mappedChannel struct{ id, key string }
+// it is mapped to; off is one of a tuner guide that is turned off, whose
+// programs are stored and told to no viewer.
+type mappedChannel struct {
+	id, key string
+	off     bool
+}
 
 // Publish is livetv.GuidePublisher.Publish. Of the programs it is given it
 // keeps only those of a guide channel some lineup channel that is turned on
@@ -166,19 +170,21 @@ type mappedChannel struct{ id, key string }
 // that was mapped to the source and is no longer loses the source's rows
 // from now on.
 func (p *Publisher) Publish(ctx context.Context, guideSourceID string, generation int64, programs func(yield func(livetv.GuideProgram) bool)) (livetv.PublishResult, error) {
-	result, _, err := p.publish(ctx, guideSourceID, generation, programs, func(mappedChannel) bool { return false })
+	result, _, err := p.publish(ctx, guideSourceID, "", generation, programs, func(mappedChannel) bool { return false })
 	return result, err
 }
 
 // publish is Publish that also answers which channels have listings, and that
 // leaves the channels keep names as they are: those that keep their listings
 // while their guide channel is missing (recordMisses), and those whose
-// programs were left out while the document was read.
-func (p *Publisher) publish(ctx context.Context, guideSourceID string, generation int64, programs func(yield func(livetv.GuideProgram) bool),
+// programs were left out while the document was read. tuner is the tuner
+// source whose own guide it is, or empty: every channel of that tuner that is
+// mapped is written, on or off (livetv.GuideSource.Stores).
+func (p *Publisher) publish(ctx context.Context, guideSourceID, tuner string, generation int64, programs func(yield func(livetv.GuideProgram) bool),
 	keep func(mappedChannel) bool) (livetv.PublishResult, coverage, error) {
 	now := p.now()
 	covered := coverage{ends: map[string]time.Time{}}
-	mapped, err := p.mapped(ctx, guideSourceID)
+	mapped, err := p.mapped(ctx, guideSourceID, tuner)
 	if err != nil {
 		return livetv.PublishResult{}, covered, err
 	}
@@ -197,7 +203,7 @@ func (p *Publisher) publish(ctx context.Context, guideSourceID string, generatio
 		}
 	}
 	from, to := now.Add(-livetv.GuidePast), now.Add(livetv.GuideFuture)
-	guide := publication{sourceID: guideSourceID, generation: generation, channels: make(map[string]schedule, len(mapped))}
+	guide := publication{sourceID: guideSourceID, tuner: tuner, generation: generation, channels: make(map[string]schedule, len(mapped))}
 	schedules := make(map[string]schedule, len(byKey))
 	for key, programs := range byKey {
 		timeline, capped := normalize(programs, from, to)
@@ -221,13 +227,15 @@ func (p *Publisher) publish(ctx context.Context, guideSourceID string, generatio
 	for i, m := range mapped {
 		mine[i] = m.id
 		if keep(m) {
-			result.Kept++
+			if !m.off {
+				result.Kept++
+			}
 			covered.kept = append(covered.kept, m.id)
 			continue
 		}
 		schedule := schedules[m.key]
 		ids, guide.channels[m.id] = append(ids, m.id), schedule
-		if n := len(schedule.rows); n > 0 {
+		if n := len(schedule.rows); n > 0 && !m.off {
 			covered.ends[m.id] = schedule.rows[n-1].End
 		}
 	}
@@ -245,6 +253,9 @@ func (p *Publisher) publish(ctx context.Context, guideSourceID string, generatio
 			if w.changed {
 				changed = append(changed, w.id)
 			}
+			if !w.on {
+				continue
+			}
 			schedule := guide.channels[w.id]
 			result.Channels++
 			result.Programs += len(schedule.rows)
@@ -252,7 +263,7 @@ func (p *Publisher) publish(ctx context.Context, guideSourceID string, generatio
 		}
 		pending = pending[n:]
 	}
-	stale, err := p.clearUnmapped(ctx, guideSourceID, generation, mine, now)
+	stale, err := p.clearUnmapped(ctx, guideSourceID, tuner, generation, mine, now)
 	p.changed(ctx, append(changed, stale...))
 	return result, covered, err
 }
@@ -267,18 +278,23 @@ func kindsOf(timeline []livetv.GuideProgram) []programkind.Kind {
 	return programkind.Infer(programs)
 }
 
+// writtenChannels selects the live channels a publication writes: the shown
+// ones, and those of the tuner $2 that are off, when its own guide is
+// published.
+const writtenChannels = liveChannels + ` AND present AND (enabled OR $2 <> '' AND source_id = $2)`
+
 // mapped lists the live channels mapped to a guide source.
-func (p *Publisher) mapped(ctx context.Context, guideSourceID string) ([]mappedChannel, error) {
+func (p *Publisher) mapped(ctx context.Context, guideSourceID, tuner string) ([]mappedChannel, error) {
 	rows, err := p.pool.Query(ctx, `
-		SELECT id, guide_channel_key FROM tv_channels
-		WHERE guide_source_id = $1 AND guide_match IN ('override', 'guide_id', 'name') AND `+shownChannels+`
-		ORDER BY id`, guideSourceID)
+		SELECT id, guide_channel_key, NOT enabled FROM tv_channels
+		WHERE guide_source_id = $1 AND guide_match IN ('override', 'guide_id', 'name') AND `+writtenChannels+`
+		ORDER BY id`, guideSourceID, tuner)
 	if err != nil {
 		return nil, storeError(err)
 	}
 	out, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (mappedChannel, error) {
 		var m mappedChannel
-		return m, row.Scan(&m.id, &m.key)
+		return m, row.Scan(&m.id, &m.key, &m.off)
 	})
 	return out, storeError(err)
 }
@@ -356,8 +372,9 @@ func (p *Publisher) sealIcons(pl *plan) error {
 }
 
 // clearUnmapped removes, from now on, a source's rows from the channels
-// that carry some and are no longer mapped to it, and answers them.
-func (p *Publisher) clearUnmapped(ctx context.Context, sourceID string, generation int64, keep []string, now time.Time) (cleared []string, err error) {
+// that carry some and are no longer mapped to it, and answers them, but for
+// a tuner guide those that are off.
+func (p *Publisher) clearUnmapped(ctx context.Context, sourceID, tuner string, generation int64, keep []string, now time.Time) (cleared []string, err error) {
 	channels, err := p.unmappedWithRows(ctx, sourceID, keep, now)
 	if err != nil {
 		return nil, err
@@ -367,9 +384,12 @@ func (p *Publisher) clearUnmapped(ctx context.Context, sourceID string, generati
 			if err := lockGeneration(ctx, tx, sourceID, generation); err != nil {
 				return err
 			}
-			var source, match string
-			err := tx.QueryRow(ctx, `SELECT COALESCE(guide_source_id, ''), guide_match FROM tv_channels WHERE id = $1 FOR NO KEY UPDATE`,
-				channelID).Scan(&source, &match)
+			var (
+				source, match string
+				on            bool
+			)
+			err := tx.QueryRow(ctx, `SELECT COALESCE(guide_source_id, ''), guide_match, enabled FROM tv_channels WHERE id = $1 FOR NO KEY UPDATE`,
+				channelID).Scan(&source, &match, &on)
 			if err != nil {
 				return storeError(err)
 			}
@@ -400,7 +420,7 @@ func (p *Publisher) clearUnmapped(ctx context.Context, sourceID string, generati
 				}
 				n += int(tag.RowsAffected())
 			}
-			if n > 0 {
+			if n > 0 && (on || tuner == "") {
 				cleared = append(cleared, channelID)
 			}
 			return nil

@@ -17,14 +17,16 @@ export function RefreshEveryField({
   value,
   onChange,
   help,
+  offered = REFRESH_CHOICES,
 }: {
   id: string;
   value: number;
   onChange: (seconds: number) => void;
   help: string;
+  offered?: readonly number[];
 }) {
   const t = useT();
-  const choices = [...new Set<number>([...REFRESH_CHOICES, value])].sort((a, b) => a - b);
+  const choices = [...new Set<number>([...offered, value])].sort((a, b) => a - b);
   return (
     <div className="min-w-0 space-y-1.5">
       <Label htmlFor={id}>{t("web.admin.tv.live.field.refreshEvery")}</Label>

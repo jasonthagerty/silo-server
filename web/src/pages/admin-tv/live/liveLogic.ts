@@ -89,10 +89,12 @@ export function switchEdits(
 /**
  * The address part of a form. An address is write-only: the form never has
  * the stored one. `keep` sends nothing, so the stored address, its headers
- * and its private-network switch stay; `url` and `file` replace all three.
+ * and its private-network switch stay; `url` and `file` replace all three,
+ * and so does `tuner`, the own guide of the tuner source whose id is `value`
+ * (a guide source only).
  */
 export interface AddressDraft {
-  mode: "keep" | "url" | "file";
+  mode: "keep" | "url" | "file" | "tuner";
   value: string;
   allowPrivate: boolean;
   /** Request headers, one `Name: value` a line. */
@@ -136,6 +138,7 @@ export function addressProblem(draft: AddressDraft): AddressProblem | null {
   if (draft.mode === "keep") return null;
   const value = draft.value.trim();
   if (!value) return "empty";
+  if (draft.mode === "tuner") return null;
   if (draft.mode === "file") {
     // A path inside the import directory: relative, and never climbing out.
     return value.startsWith("/") || value.split(/[\\/]/).includes("..") ? "filePath" : null;
@@ -149,9 +152,12 @@ export function addressProblem(draft: AddressDraft): AddressProblem | null {
 }
 
 /** What an address draft sends; nothing for `keep`. */
-export function addressBody(draft: AddressDraft): AdminTvPlaylistConfig | undefined {
+export function addressBody(
+  draft: AddressDraft,
+): (AdminTvPlaylistConfig & Pick<AdminTvGuideSourceBody, "tuner_source_id">) | undefined {
   if (draft.mode === "keep") return undefined;
   const value = draft.value.trim();
+  if (draft.mode === "tuner") return { tuner_source_id: value };
   // A file is not fetched, so it has no headers; the streams it lists may
   // still be on a private network.
   if (draft.mode === "file")
@@ -165,10 +171,43 @@ export function addressBody(draft: AddressDraft): AdminTvPlaylistConfig | undefi
   };
 }
 
+/** The tuners whose own guide no guide source but `except` reads: the server refuses a second. */
+export const guideTuners = (
+  sources: readonly AdminTvSource[],
+  guides: readonly AdminTvGuideSource[],
+  except?: string,
+) =>
+  sources.filter(
+    (source) =>
+      source.kind === "tuner" &&
+      !guides.some((guide) => guide.id !== except && guide.tuner_source_id === source.id),
+  );
+
+/** Whether a guide is matched to a source's channels by itself: a tuner's own guide to that tuner's alone. */
+export const servesSource = (guide: AdminTvGuideSource, sourceId: string) =>
+  !guide.tuner_source_id || guide.tuner_source_id === sourceId;
+
+/**
+ * Whether a tuner's own guide can bring the listings of a channel of
+ * `sourceId`: its tuner's, or `mapped`, the guide the channel is mapped to.
+ * The server reads such a guide about once a day, not minutes after a change.
+ */
+export const hasTunerGuide = (
+  guides: readonly AdminTvGuideSource[],
+  sourceId: string,
+  mapped?: string,
+) =>
+  guides.some(
+    (guide) =>
+      !!guide.tuner_source_id && (guide.tuner_source_id === sourceId || guide.id === mapped),
+  );
+
 // --- Source and guide source forms ------------------------------------------
 
 /** How often a lineup or a guide is read again; 0 is only when asked. */
 export const REFRESH_CHOICES = [0, 900, 3600, 21600, 43200, 86400, 604800] as const;
+/** The same for a tuner's own guide, which its service gives once a day at most. */
+export const TUNER_GUIDE_REFRESH_CHOICES = [0, 86400, 604800] as const;
 
 export interface SourceDetails {
   name: string;

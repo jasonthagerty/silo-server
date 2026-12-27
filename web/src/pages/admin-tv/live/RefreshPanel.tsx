@@ -257,7 +257,9 @@ export function RefreshPanel({
               <dd>{facts.join(" · ")}</dd>
             </>
           ) : null}
-          {source.address_file || source.address_origin ? (
+          {source.address_file ||
+          source.address_origin ||
+          ("tuner_source_id" in source && source.tuner_source_id) ? (
             <>
               <dt className="text-muted-foreground">{t("web.admin.tv.live.address.label")}</dt>
               {/* A line of its own: a path in the import folder can be long. */}

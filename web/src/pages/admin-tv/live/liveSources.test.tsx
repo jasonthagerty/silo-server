@@ -430,4 +430,120 @@ describe("the sources page", () => {
       file: "guides/home.xml",
     });
   });
+
+  it("adds a tuner with its own guide when that is asked for", async () => {
+    const tuner = source({ id: "s9", kind: "tuner", name: "Roof" });
+    let refuse = true;
+    serve({
+      "GET /api/v2/admin/tv/tuners": () => page([]),
+      "POST /api/v2/admin/tv/sources": () => tuner,
+      [GET_SOURCE]: () => tuner,
+      "POST /api/v2/admin/tv/sources/{source_id}/refresh": () => job("queued"),
+      "GET /api/v2/admin/tv/jobs/{job_id}": () => job("queued"),
+      "POST /api/v2/admin/tv/guide-sources": () => {
+        if (refuse) throw v2Problem(503, "unavailable", "Try again.");
+        return guideSource({ id: "g9", tuner_source_id: "s9" });
+      },
+    });
+    const router = open("/admin/live/sources");
+    fireEvent.click((await screen.findAllByRole("button", { name: "Add source" }))[0]!);
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("radio", { name: "Enter tuner address manually" }));
+    fireEvent.change(within(dialog).getByLabelText("Name"), { target: { value: "Roof" } });
+    fireEvent.change(within(dialog).getByLabelText("Tuner address"), {
+      target: { value: "http://192.168.1.50" },
+    });
+    const own = within(dialog).getByRole("checkbox", { name: "Also use this tuner’s own guide" });
+    expect(own).not.toBeChecked();
+    fireEvent.click(own);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Add" }));
+
+    // The guide failed after the tuner was added: it alone is tried again.
+    expect(await within(dialog).findByText("Own guide of Roof")).toBeVisible();
+    expect(within(dialog).getByRole("alert")).toBeVisible();
+    refuse = false;
+    fireEvent.click(within(dialog).getByRole("button", { name: "Add" }));
+    await waitFor(() => expect(router.state.location.pathname).toBe("/admin/live/sources/s9"));
+    expect(calls("POST /api/v2/admin/tv/sources")).toHaveLength(1);
+    const guides = calls("POST /api/v2/admin/tv/guide-sources").map((call) => call.body);
+    expect(guides).toEqual([
+      { name: "Roof", enabled: true, tuner_source_id: "s9" },
+      { name: "Roof", enabled: true, tuner_source_id: "s9" },
+    ]);
+  });
+
+  it("offers the own guide of the tuners that have none yet, and names the tuner of one", async () => {
+    serve({
+      "GET /api/v2/admin/tv/sources": () =>
+        page([
+          source(),
+          source({ id: "t1", kind: "tuner", name: "Roof" }),
+          source({ id: "t2", kind: "tuner", name: "Attic" }),
+        ]),
+      "GET /api/v2/admin/tv/guide-sources": () =>
+        page([
+          guideSource({ tuner_source_id: "t1" }),
+          guideSource({ id: "g2", name: "Old guide", tuner_source_id: "gone" }),
+        ]),
+      "POST /api/v2/admin/tv/guide-sources": () => guideSource({ id: "g9" }),
+      "GET /api/v2/admin/tv/guide-sources/{guide_source_id}": () => guideSource({ id: "g9" }),
+    });
+    open("/admin/live/sources");
+    fireEvent.mouseDown(await screen.findByRole("tab", { name: /^Guides/ }));
+    expect(await screen.findByText("Own guide of Roof")).toBeVisible();
+    expect(screen.getByText("Own guide of a tuner that was removed")).toBeVisible();
+
+    fireEvent.click(screen.getByRole("button", { name: "Add guide source" }));
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.change(within(dialog).getByLabelText("Name"), { target: { value: "Attic guide" } });
+    fireEvent.click(within(dialog).getByRole("radio", { name: "Tuner’s own guide" }));
+    expect(within(dialog).getByText("Own guide of Attic")).toBeVisible();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Add" }));
+    await waitFor(() => expect(calls("POST /api/v2/admin/tv/guide-sources")).toHaveLength(1));
+    expect(calls("POST /api/v2/admin/tv/guide-sources")[0]!.body).toEqual({
+      name: "Attic guide",
+      enabled: true,
+      tuner_source_id: "t2",
+    });
+  });
+
+  it("shows the first read of a tuner's own guide just added, and leaves it to the server", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let listed = guideSource({
+      tuner_source_id: "t1",
+      status: "never_refreshed",
+      channel_count: 0,
+      program_count: 0,
+    });
+    const opened = listed;
+    serve({
+      "GET /api/v2/admin/tv/guide-sources/{guide_source_id}": () => opened,
+      "GET /api/v2/admin/tv/guide-sources": () => page([listed]),
+      "GET /api/v2/admin/tv/guide-sources/{guide_source_id}/channels": () =>
+        page([{ key: "5.1", display_names: ["WAAA"] }]),
+    });
+    open({ pathname: "/admin/live/guide-sources/g1", state: { justAdded: true } });
+    expect(await screen.findByText("Not refreshed yet")).toBeVisible();
+    listed = guideSource({ tuner_source_id: "t1", last_refresh_at: "2026-01-02T09:05:00.000Z" });
+    await act(() => vi.advanceTimersByTimeAsync(4_000));
+    expect(await screen.findByText("Last refresh succeeded")).toBeVisible();
+    expect(await screen.findByText("WAAA")).toBeVisible();
+    expect(calls("POST /api/v2/admin/tv/guide-sources/{guide_source_id}/refresh")).toHaveLength(0);
+  });
+
+  it("stops looking for a first read that does not come", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const waiting = guideSource({ tuner_source_id: "t1", status: "never_refreshed" });
+    serve({
+      "GET /api/v2/admin/tv/guide-sources/{guide_source_id}": () => waiting,
+      "GET /api/v2/admin/tv/guide-sources": () => page([waiting]),
+    });
+    open({ pathname: "/admin/live/guide-sources/g1", state: { justAdded: true } });
+    expect(await screen.findByText("Not refreshed yet")).toBeVisible();
+    await act(() => vi.advanceTimersByTimeAsync(180_000));
+    const asked = calls("GET /api/v2/admin/tv/guide-sources").length;
+    await act(() => vi.advanceTimersByTimeAsync(60_000));
+    // The list is read as on any other page, about twice a minute.
+    expect(calls("GET /api/v2/admin/tv/guide-sources").length - asked).toBeLessThan(4);
+  });
 });

@@ -20,6 +20,10 @@ const DefaultStallTimeout = time.Minute
 // errStalled is a fetched document that stopped sending.
 var errStalled = errors.New("epg: guide document stopped sending")
 
+// tunerGuideURL is where SiliconDust serves the guide of the channels one
+// HDHomeRun tuner receives, named by the tuner's DeviceAuth.
+const tunerGuideURL = "https://api.hdhomerun.com/api/xmltv"
+
 // Opener reads a guide source's document: fetched through the source's
 // guarded client, or opened from the TV import directory. It is the only
 // code of this package that connects anywhere, and it writes no address
@@ -28,6 +32,12 @@ type Opener struct {
 	// ImportDir is SILO_TV_IMPORT_DIR; empty when the server has none, and
 	// then every file location answers livetv.ErrImportFile.
 	ImportDir string
+	// TunerAuth reads a tuner source's DeviceAuth from the tuner. The key
+	// changes every few hours, so it is read for each document and kept
+	// nowhere. Without it no tuner guide can be read.
+	TunerAuth func(ctx context.Context, tunerSourceID string) (livetv.Secret, error)
+	// TunerGuideURL is tunerGuideURL when empty; tests set their own.
+	TunerGuideURL string
 	// StallTimeout is DefaultStallTimeout when zero.
 	StallTimeout time.Duration
 }
@@ -39,6 +49,8 @@ type Opener struct {
 func (o *Opener) Open(ctx context.Context, cfg livetv.GuideSourceConfig) (io.ReadCloser, error) {
 	location := cfg.Location
 	switch {
+	case cfg.TunerSourceID != "":
+		return o.openTunerGuide(ctx, cfg.TunerSourceID)
 	case location.File != "" && location.URL.IsZero():
 		file, err := livetv.OpenImportFile(ctx, o.ImportDir, location.File)
 		if err != nil {
@@ -49,6 +61,33 @@ func (o *Opener) Open(ctx context.Context, cfg livetv.GuideSourceConfig) (io.Rea
 		return o.fetch(ctx, cfg)
 	}
 	return nil, livetv.ErrImportFile
+}
+
+// openTunerGuide starts reading a tuner's own guide with the key the tuner
+// has now. The guide is fetched from a public address like any other; only
+// the key's read may reach the tuner on a private network.
+func (o *Opener) openTunerGuide(ctx context.Context, tunerSourceID string) (io.ReadCloser, error) {
+	if o.TunerAuth == nil {
+		return nil, livetv.ErrUpstreamUnavailable
+	}
+	auth, err := o.TunerAuth(ctx, tunerSourceID)
+	switch {
+	case errors.Is(err, livetv.ErrUnsupportedSource):
+		// The tuner answered and gave no key.
+		return nil, livetv.ErrUpstreamDenied
+	case errors.Is(err, livetv.ErrBlockedAddress):
+		return nil, err
+	case err != nil:
+		// No code of the tuner's answer may read as one of the guide's: no
+		// guide was asked for, and it is tried again soon.
+		return nil, livetv.ErrUpstreamUnavailable
+	}
+	address := o.TunerGuideURL
+	if address == "" {
+		address = tunerGuideURL
+	}
+	return o.fetch(ctx, livetv.GuideSourceConfig{Location: livetv.Location{
+		URL: livetv.NewSecret(address + "?DeviceAuth=" + url.QueryEscape(auth.Reveal()))}})
 }
 
 func (o *Opener) fetch(ctx context.Context, cfg livetv.GuideSourceConfig) (io.ReadCloser, error) {

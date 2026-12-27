@@ -93,3 +93,59 @@ func TestAGuideIsReadEarlyOnce(t *testing.T) {
 		t.Error("never read early again")
 	}
 }
+
+// TestATunerGuideKeepsItsServicesPace pins when the guide of a tuner is read:
+// 20 to 28 hours apart as its service asks, at a time every server works out
+// alike, never early, and after a failure by the usual steps.
+func TestATunerGuideKeepsItsServicesPace(t *testing.T) {
+	at := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	source := GuideSource{ID: "g", TunerSourceID: "t", Status: SourceOK, RefreshInterval: DefaultTunerGuideRefresh}
+	soonest, latest := 1000*time.Hour, time.Duration(0)
+	for range 200 {
+		last := at
+		source.TunerReadAt, source.LastRefreshAt = &last, &last
+		next, ok := source.NextRefresh()
+		if again, _ := source.NextRefresh(); !ok || !again.Equal(next) {
+			t.Fatalf("after %v: %v and then %v, %v; want one time", last, next, again, ok)
+		}
+		soonest, latest = min(soonest, next.Sub(last)), max(latest, next.Sub(last))
+		at = next
+	}
+	if soonest < 20*time.Hour || soonest > 21*time.Hour || latest > 28*time.Hour || latest < 27*time.Hour {
+		t.Errorf("refreshes %v to %v apart; want them spread over 20 to 28 hours", soonest, latest)
+	}
+	shortest := source
+	shortest.RefreshInterval = MinTunerGuideRefresh
+	if next, _ := shortest.NextRefresh(); next.Sub(*shortest.TunerReadAt) < MinTunerGuideRefresh {
+		t.Errorf("the shortest interval is read again after %v", next.Sub(*shortest.TunerReadAt))
+	}
+	if early := source.NextEarly([]time.Time{at.Add(10 * time.Hour)}, at); early.EarlyRefreshAt != nil || early.ListingsUntil == nil {
+		t.Errorf("a guide that runs out before its next refresh: %+v; want no early one", early)
+	}
+	// A refresh that fails changes nothing of that, but is not tried again
+	// before its retry; with no document yet, it is tried again then.
+	planned, _ := source.NextRefresh()
+	source.Enabled, source.Status, source.StatusCode, source.Failures = true, SourceFailed, FailureUnreachable, 1
+	for _, test := range []struct {
+		failed, readable time.Duration
+	}{{time.Hour, MinTunerGuideRefresh}, {MinTunerGuideRefresh - time.Minute, MinTunerGuideRefresh + 4*time.Minute}} {
+		failed, readable := source.TunerReadAt.Add(test.failed), source.TunerReadAt.Add(test.readable)
+		source.LastRefreshAt = &failed
+		if next, ok := source.NextRefresh(); !ok || !next.Equal(planned) || source.ReadableByItself(readable.Add(-time.Second)) || !source.ReadableByItself(readable) {
+			t.Errorf("a failure %v after a document: next %v after it, %t; want %v, and readable %v after it",
+				test.failed, next.Sub(*source.TunerReadAt), ok, planned.Sub(*source.TunerReadAt), test.readable)
+		}
+	}
+	source.TunerReadAt = nil
+	if next, ok := source.NextRefresh(); !ok || next.Sub(*source.LastRefreshAt) != 5*time.Minute {
+		t.Errorf("after a failure with no document: %v, %t; want 5 minutes", next.Sub(*source.LastRefreshAt), ok)
+	}
+	source.RefreshInterval = 0
+	if _, ok := source.NextRefresh(); ok {
+		t.Error("a guide read only when asked is scheduled")
+	}
+	source.Status, source.LastRefreshAt, source.TunerReadAt = SourceNeverRefreshed, nil, &at
+	if next, ok := source.NextRefresh(); !ok || next.Sub(at) < 20*time.Hour || next.Sub(at) > 28*time.Hour {
+		t.Errorf("one whose first read was lost is read again %v after it, %t; want 20 to 28 hours", next.Sub(at), ok)
+	}
+}

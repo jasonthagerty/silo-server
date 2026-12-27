@@ -196,6 +196,7 @@ type tunerEmulator struct {
 	redirect    atomic.Value
 	lineup      func(base string) []tunerChannel
 	lineupU     string
+	deviceAuth  string
 }
 
 func newTunerEmulator(t *testing.T, stream []byte) *tunerEmulator {
@@ -226,7 +227,7 @@ func newTunerEmulatorOn(t *testing.T, stream []byte, separate bool) *tunerEmulat
 			lineup = e.srv.URL + "/lineup.json"
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"DeviceID": "1050ABCD", "ModelNumber": "TUNER-2", "TunerCount": 3,
-			"LineupURL": lineup, "BaseURL": "http://elsewhere.example"})
+			"LineupURL": lineup, "BaseURL": "http://elsewhere.example", "DeviceAuth": e.deviceAuth})
 	})
 	mux.HandleFunc("/lineup.json", func(w http.ResponseWriter, r *http.Request) { _ = json.NewEncoder(w).Encode(e.lineup(e.streams.URL)) })
 	streamMux.HandleFunc("/auto/", func(w http.ResponseWriter, r *http.Request) {
@@ -297,6 +298,26 @@ func TestTunerStreamsOnAnotherPort(t *testing.T) {
 		t.Fatalf("open on the stream port: %v", err)
 	}
 	_ = s.Close()
+}
+
+// TestTunerDeviceAuth pins that the key to the maker's services is read from
+// the tuner each time, and that nothing else the tuner answers holds it.
+func TestTunerDeviceAuth(t *testing.T) {
+	f := newTunerFixture(t)
+	for _, key := range []string{"key-secret-1", "key-secret-2"} {
+		f.e.deviceAuth = key
+		if auth, err := f.a.DeviceAuth(t.Context(), f.config); err != nil || auth.Reveal() != key {
+			t.Errorf("read %q, %v; want the key the tuner has now, %q", auth.Reveal(), err, key)
+		}
+	}
+	result, err := f.a.Test(t.Context(), livetv.SourceRef{}, f.config)
+	if said := fmt.Sprintf("%+v", result); err != nil || !result.OK || strings.Contains(said, "key-secret") {
+		t.Errorf("a test answers %s, %v", said, err)
+	}
+	f.e.deviceAuth = ""
+	if _, err := f.a.DeviceAuth(t.Context(), f.config); !errors.Is(err, livetv.ErrUnsupportedSource) {
+		t.Errorf("a tuner without a key: %v", err)
+	}
 }
 
 // Virtual tuners can serve discovery and lineup below a profile-specific

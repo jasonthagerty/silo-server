@@ -13,6 +13,11 @@ type JobKind string
 const (
 	JobSourceRefresh JobKind = "source_refresh"
 	JobGuideRefresh  JobKind = "guide_refresh"
+	// JobTunerGuideByItself is a tuner guide's refresh the server asked for.
+	// It may end without reading anything (ErrGuideNotDue), so an
+	// administrator's refresh must not be answered with it (Jobs.Start). No
+	// API answer names one.
+	JobTunerGuideByItself JobKind = "tuner_guide_by_itself"
 )
 
 // JobState is where a job is.
@@ -116,6 +121,10 @@ type GuideAdmin interface {
 	// RefreshGuideSource queues a refresh through Parts.Jobs and answers its
 	// job at once.
 	RefreshGuideSource(ctx context.Context, id string) (Job, error)
+	// RefreshGuideSourceByItself is RefreshGuideSource as the server asks for
+	// it: when its turn comes, a tuner guide that may not be read yet is left
+	// (GuideRefresher.RefreshByItself).
+	RefreshGuideSourceByItself(ctx context.Context, id string) (Job, error)
 	// GuideSourceAt is SourceAdmin.SourceAt over the guide sources.
 	GuideSourceAt(ctx context.Context, address Secret) (string, error)
 	// ForceRefreshGuideSource is RefreshGuideSource past the shrink gate
@@ -123,8 +132,8 @@ type GuideAdmin interface {
 	ForceRefreshGuideSource(ctx context.Context, id string) (Job, error)
 	ListGuideChannels(ctx context.Context, id string, query GuideChannelQuery) (GuideChannelPage, error)
 	// SetChannelGuide stores an administrator's mapping for one channel:
-	// an override, off, or back to automatic (Match none, which the next
-	// refresh matches again).
+	// an override, off, or automatic (Match none, which keeps the match of a
+	// channel that is automatic already).
 	SetChannelGuide(ctx context.Context, channelID string, channelRevision int64, mapping GuideMapping) (SourceChannel, error)
 	// SuggestGuideChannels offers a live channel, at most limit, the guide
 	// channels of the enabled guide sources that could be its own

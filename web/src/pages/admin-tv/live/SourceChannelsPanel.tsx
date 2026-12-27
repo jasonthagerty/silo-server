@@ -46,6 +46,8 @@ import { ChannelsOffConfirm } from "./LiveNotices";
 import {
   daysUntilRemoved,
   followJob,
+  hasTunerGuide,
+  servesSource,
   SOURCE_CHANNEL_STATES,
   sourceChannelQuery,
   switchEdits,
@@ -178,6 +180,11 @@ export function SourceChannelsPanel({
     adminTvLiveKeys.sourceChannels(sourceId),
     adminTvLiveKeys.sourceGroups(sourceId),
   );
+  // The server reads a tuner's own guide by itself, and matches its channels then.
+  useRereadAfterRefresh(
+    guideSources.find((guide) => guide.tuner_source_id === sourceId)?.last_refresh_at,
+    adminTvLiveKeys.sourceChannels(sourceId),
+  );
   const pendingFilter = typed.trim() !== search || channels.isPlaceholderData;
   const rows = channels.data?.items ?? [];
   // A later page that has emptied (its channels were switched away or
@@ -238,7 +245,9 @@ export function SourceChannelsPanel({
   };
 
   const withoutGuide = source.unmapped_count;
-  const refreshable = guideSources.filter((guide) => guide.enabled && guide.config_present);
+  const refreshable = guideSources.filter(
+    (guide) => guide.enabled && guide.config_present && servesSource(guide, sourceId),
+  );
   const guideRefresh = useSingleFlight();
   // Channels turned on, matched or added here wait for a guide read; once it
   // was read from here, none does.
@@ -249,14 +258,14 @@ export function SourceChannelsPanel({
   );
   const leaving = useRef<AbortController | null>(null);
   useEffect(() => () => leaving.current?.abort(), []);
-  /** Refreshes every guide source that is on, waits for the jobs, and reads the channels again. */
-  const refreshGuide = () =>
+  /** Refreshes these guide sources, waits for the jobs, and reads the channels again. */
+  const refreshGuide = (guides: readonly AdminTvGuideSource[]) =>
     guideRefresh.run(async () => {
       const controller = new AbortController();
       leaving.current = controller;
       const authority = captureAdminTvAuthority();
       const ended = await Promise.allSettled(
-        refreshable.map(async (guide) =>
+        guides.map(async (guide) =>
           followJob(
             await refreshAdminTvGuideSource(guide.id, authority),
             (id, signal) => getAdminTvJob(id, authority, signal),
@@ -271,14 +280,20 @@ export function SourceChannelsPanel({
       if (jobs.some((job) => job?.state !== "succeeded"))
         toast.error(t("web.admin.tv.live.channels.guideRefreshFailed"));
       else if (held.length === 0) {
-        setGuideDue(false);
+        if (guides.length === refreshable.length) setGuideDue(false);
         toast.success(t("web.admin.tv.live.channels.guideRefreshed"));
       }
       for (const read of held) toast.warning(heldText(t, read, true));
       reread();
     });
 
-  useStartOnce(matchNow && refreshable.length > 0 && withoutGuide > 0, () => void refreshGuide());
+  // The server reads a tuner's own guide by itself, the first time as soon as
+  // the tuner's channels are there: a page never asks for one on its own.
+  const unasked = refreshable.filter((guide) => !guide.tuner_source_id);
+  useStartOnce(
+    matchNow && unasked.length > 0 && withoutGuide > 0,
+    () => void refreshGuide(unasked),
+  );
 
   /**
    * Turns channels on or off through the source's switch: some by id, or
@@ -430,9 +445,11 @@ export function SourceChannelsPanel({
                         guide: advice.trouble.name,
                       })
                     : t(
-                        advice === "behind"
-                          ? "web.admin.tv.live.channels.guideBehind"
-                          : "web.admin.tv.live.channels.guideRead",
+                        advice !== "behind"
+                          ? "web.admin.tv.live.channels.guideRead"
+                          : hasTunerGuide(refreshable, sourceId)
+                            ? "web.admin.tv.live.channels.guideBehindTuner"
+                            : "web.admin.tv.live.channels.guideBehind",
                         counted(withoutGuide),
                       )}
                 </p>
@@ -449,7 +466,7 @@ export function SourceChannelsPanel({
                     variant="outline"
                     size="sm"
                     disabled={guideRefresh.pending}
-                    onClick={() => void refreshGuide()}
+                    onClick={() => void refreshGuide(refreshable)}
                   >
                     {guideRefresh.pending
                       ? t("web.admin.tv.live.channels.refreshingGuide")
@@ -614,6 +631,7 @@ export function SourceChannelsPanel({
                   <SourceChannelRow
                     key={channel.channel_id}
                     channel={channel}
+                    source={sourceId}
                     goneText={channel.present ? undefined : goneText(channel)}
                     guideSources={guideSources}
                     selected={isChosen(channel)}
@@ -642,6 +660,7 @@ export function SourceChannelsPanel({
       {editing ? (
         <ChannelEditDialog
           channel={editing}
+          source={sourceId}
           guideSources={guideSources}
           numberMode={source.number_mode}
           onClose={() => {

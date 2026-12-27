@@ -668,7 +668,7 @@ func TestGuideRefreshesAreRequestedWithAFloor(t *testing.T) {
 			t.Fatalf("request %d: queued %t, %v", i+1, queued, err)
 		}
 	}
-	if n, err := requests.RequestAll(ctx); err != nil || n != 1 || refreshes.count[second.ID] != 1 || refreshes.count[off.ID] != 0 {
+	if n, err := requests.RequestAll(ctx, ""); err != nil || n != 1 || refreshes.count[second.ID] != 1 || refreshes.count[off.ID] != 0 {
 		t.Fatalf("a request for every guide source queued %d, %v; counts %v; want the one not asked yet, and not the one turned off", n, err, refreshes.count)
 	}
 	// The ninety-nine requests inside the floor are kept as one refresh that
@@ -700,7 +700,7 @@ func TestGuideRefreshesAreRequestedWithAFloor(t *testing.T) {
 		t.Errorf("an unknown guide source: queued %t, %v", queued, err)
 	}
 	none := &livetv.GuideRequests{Admin: func() livetv.GuideAdmin { return nil }}
-	if n, err := none.RequestAll(ctx); n != 0 || err != nil {
+	if n, err := none.RequestAll(ctx, ""); n != 0 || err != nil {
 		t.Errorf("without a guide part: %d, %v", n, err)
 	}
 	var unset *livetv.GuideRequests
@@ -716,9 +716,9 @@ type countingGuideAdmin struct {
 	jobs []string
 }
 
-func (c *countingGuideAdmin) RefreshGuideSource(ctx context.Context, id string) (livetv.Job, error) {
+func (c *countingGuideAdmin) RefreshGuideSourceByItself(ctx context.Context, id string) (livetv.Job, error) {
 	c.count[id]++
-	job, err := c.GuideAdmin.RefreshGuideSource(ctx, id)
+	job, err := c.GuideAdmin.RefreshGuideSourceByItself(ctx, id)
 	if err == nil {
 		c.jobs = append(c.jobs, job.ID)
 	}
@@ -756,7 +756,7 @@ type runningGuideAdmin struct {
 	count   int
 }
 
-func (r *runningGuideAdmin) RefreshGuideSource(context.Context, string) (livetv.Job, error) {
+func (r *runningGuideAdmin) RefreshGuideSourceByItself(context.Context, string) (livetv.Job, error) {
 	r.count++
 	if r.running {
 		return livetv.Job{ID: "job-1", State: livetv.JobRunning}, nil
@@ -1172,4 +1172,54 @@ func TestTheFakeRefusesAPickIntoAGuideSourceThatIsOff(t *testing.T) {
 	if _, err := store.SetOverride(ctx, "c1", 1, pick); err != nil {
 		t.Errorf("a pick on a guide source that is on: %v", err)
 	}
+}
+
+// TestATunerGuideIsRequestedUntilItIsRead pins that channel changes make the
+// server read a tuner guide only while it never got its document, however long
+// ago that was, and not while the tuner is turned off, and that a request
+// refused is not kept for later. A first read that was lost with its server is
+// asked for again after 20 hours.
+func TestATunerGuideIsRequestedUntilItIsRead(t *testing.T) {
+	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	read, reading := now.Add(-48*time.Hour), now.Add(-time.Minute)
+	for _, test := range []struct {
+		name   string
+		off    bool
+		read   *time.Time
+		status livetv.SourceStatus
+		lineup string
+		want   int
+	}{
+		{"never read", false, nil, livetv.SourceNeverRefreshed, "t", 1},
+		{"the tuner is off", true, nil, livetv.SourceNeverRefreshed, "t", 0},
+		{"read two days ago", false, &read, livetv.SourceOK, "t", 0},
+		{"being read for the first time", false, &reading, livetv.SourceNeverRefreshed, "t", 0},
+		{"its first read lost two days ago", false, &read, livetv.SourceNeverRefreshed, "t", 1},
+		{"new channels of another source", false, nil, livetv.SourceNeverRefreshed, "another", 0},
+	} {
+		admin := &tunerGuideAdmin{source: livetv.GuideSource{ID: "g", Enabled: true, TunerSourceID: "t", TunerIdle: test.off, TunerReadAt: test.read, Status: test.status}}
+		kept := 0
+		requests := &livetv.GuideRequests{Admin: func() livetv.GuideAdmin { return admin }, Now: func() time.Time { return now },
+			After: func(time.Duration, func()) { kept++ }}
+		if n, err := requests.RequestAll(t.Context(), test.lineup); err != nil || n != test.want || kept != 0 {
+			t.Errorf("%s: %d refreshes, %d kept, %v; want %d and none kept", test.name, n, kept, err, test.want)
+		}
+	}
+}
+
+type tunerGuideAdmin struct {
+	livetv.GuideAdmin
+	source livetv.GuideSource
+}
+
+func (a *tunerGuideAdmin) ListGuideSources(context.Context) ([]livetv.GuideSource, error) {
+	return []livetv.GuideSource{a.source}, nil
+}
+
+func (a *tunerGuideAdmin) GetGuideSource(context.Context, string) (livetv.GuideSource, error) {
+	return a.source, nil
+}
+
+func (a *tunerGuideAdmin) RefreshGuideSourceByItself(context.Context, string) (livetv.Job, error) {
+	return livetv.Job{}, nil
 }

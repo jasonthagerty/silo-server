@@ -1,6 +1,7 @@
 package backup
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"slices"
@@ -13,6 +14,7 @@ import (
 	"github.com/Silo-Server/silo-server/internal/database"
 	"github.com/Silo-Server/silo-server/internal/livetv"
 	"github.com/Silo-Server/silo-server/internal/livetv/epg"
+	"github.com/Silo-Server/silo-server/internal/secret"
 	"github.com/Silo-Server/silo-server/migrations"
 )
 
@@ -78,8 +80,9 @@ func TestARestoreStartsLiveSourcesRemovalCountsAgainDB(t *testing.T) {
 // TestARestoredGuideIsReadAgainSoonDB pins what follows a full restore for the
 // live guide, whose programs are not in the dump: every guide source that had
 // published is due at once, whatever its schedule says and also when it
-// refreshes only by hand, and is tried again after a failure. One that was
-// never read, or that is off, is not read.
+// refreshes only by hand, and is tried again after a failure. So is a tuner's
+// own guide, however lately the tuner gave it and also when it never published.
+// One that was never read, or that is off, is not read.
 func TestARestoredGuideIsReadAgainSoonDB(t *testing.T) {
 	pool, dsn := testDB(t)
 	ctx := t.Context()
@@ -104,9 +107,29 @@ func TestARestoredGuideIsReadAgainSoonDB(t *testing.T) {
 			('by hand', 'by hand', true, 'c', 3, 2, 0, 'ok', now() - interval '1 hour', now() - interval '1 hour', 900, 90000),
 			('off', 'off', false, 'c', 1, 1, 0, 'ok', now() - interval '1 hour', now() - interval '1 hour', 9, 9),
 			('never read', 'never read', true, 'c', 1, 0, 0, 'never_refreshed', NULL, NULL, 0, 0)`)
+	cipher, err := secret.New(bytes.Repeat([]byte{7}, secret.MinMasterKeyLen))
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := epg.NewStore(restored, cipher)
+	tunerGuide := func(tuner string) string {
+		t.Helper()
+		exec(`INSERT INTO tv_sources (id, kind, name, enabled) VALUES ($1, 'tuner', $1, true)`, tuner)
+		exec(`INSERT INTO tv_channels (id, source_id, source_channel_id, name) VALUES ($1 || ' 5.1', $1, '5.1', 'One')`, tuner)
+		own, err := store.CreateGuideSource(ctx, livetv.GuideSourceEdit{Name: &tuner, Enabled: new(true),
+			Config: &livetv.GuideSourceConfig{TunerSourceID: tuner}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		exec(`UPDATE tv_epg_sources SET tuner_read_at = now() - interval '1 hour' WHERE id = $1`, own.ID)
+		return own.ID
+	}
+	own, unpublished := tunerGuide("tuner"), tunerGuide("other tuner")
+	exec(`UPDATE tv_epg_sources SET published_generation = config_generation, status = 'ok', last_refresh_at = now() - interval '1 hour',
+		last_success_at = now() - interval '1 hour' WHERE id = $1`, own)
 
 	refreshes := &refusedGuides{}
-	guide := &handlers.TVLiveGuide{Store: epg.NewStore(restored, nil), Refresher: refreshes, Jobs: livetv.NewMemoryJobs(ctx)}
+	guide := &handlers.TVLiveGuide{Store: store, Refresher: refreshes, Jobs: livetv.NewMemoryJobs(ctx)}
 	now := time.Now()
 	task := &handlers.TVGuideRefreshTask{Guide: guide, Enabled: func(context.Context) (bool, error) { return true, nil }, Now: func() time.Time { return now }}
 	if run, err := task.ShouldRun(ctx); err != nil || run {
@@ -122,11 +145,13 @@ func TestARestoredGuideIsReadAgainSoonDB(t *testing.T) {
 			t.Fatal(err)
 		}
 		slices.Sort(refreshes.ids)
+		slices.Sort(want)
 		if !slices.Equal(refreshes.ids, want) {
 			t.Errorf("%s: read %q, want %q", when, refreshes.ids, want)
 		}
 	}
-	read("after the restore", "by hand", "scheduled")
+	read("after the restore", own, unpublished, "by hand", "scheduled")
+	exec(`UPDATE tv_epg_sources SET enabled = false WHERE id IN ($1, $2)`, own, unpublished)
 	// Both attempts failed.
 	exec(`UPDATE tv_epg_sources SET status = 'failed', last_refresh_at = $1, failing_since = $1, consecutive_failures = 1 WHERE id IN ('by hand', 'scheduled')`, now)
 	read("just after a failure")
@@ -144,6 +169,10 @@ type refusedGuides struct{ ids []string }
 func (r *refusedGuides) Refresh(_ context.Context, id string, _ bool) (livetv.PublishResult, error) {
 	r.ids = append(r.ids, id)
 	return livetv.PublishResult{}, &livetv.RefreshError{Code: livetv.FailureUnreachable}
+}
+
+func (r *refusedGuides) RefreshByItself(ctx context.Context, id string) (livetv.PublishResult, error) {
+	return r.Refresh(ctx, id, false)
 }
 
 type discardProgress struct{}

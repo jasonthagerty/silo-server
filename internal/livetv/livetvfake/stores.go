@@ -713,11 +713,15 @@ func (g *GuideStore) apply(source *livetv.GuideSource, edit livetv.GuideSourceEd
 	if edit.RefreshInterval != nil {
 		source.RefreshInterval = *edit.RefreshInterval
 	}
-	if edit.Config != nil {
+	if edit.Config != nil && (edit.Config.TunerSourceID == "" || edit.Config.TunerSourceID != source.TunerSourceID) {
 		g.configs[source.ID] = *edit.Config
 		source.ConfigPresent = true
 		location := edit.Config.Location
 		source.AddressOrigin, source.AddressFile = livetv.AddressOrigin(location.URL), location.File
+		source.TunerSourceID = edit.Config.TunerSourceID
+		if source.TunerSourceID != "" && edit.RefreshInterval == nil && source.RefreshInterval == livetv.DefaultGuideRefresh {
+			source.RefreshInterval = livetv.DefaultTunerGuideRefresh
+		}
 		source.ConfigGeneration++
 	}
 	source.Revision++

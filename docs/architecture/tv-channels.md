@@ -908,6 +908,17 @@ fetched through a Silo-operated service.
   nesting, 50,000 channels, 1,000,000 programs, and a per-token byte cap.
   The parser refuses DTDs with declarations and never fetches an external
   `DOCTYPE` identifier.
+- **A tuner's own guide.** Instead of an address, a guide source can name a
+  tuner source: SiliconDust serves XMLTV for exactly the channels an
+  HDHomeRun receives. The server reads the tuner's `DeviceAuth` from its
+  `discover.json` before every download, since the key changes every eight
+  hours. The key is a credential, so it is never stored, logged or returned.
+  The download goes to public addresses only. The document's channel ids name
+  stations, while a tuner's channels have their number as guide id, so the
+  refresher gives each station's programs to every number among its display
+  names and leaves out a station without one. The numbers are known once the
+  document has ended, so its channels and programs are held until then,
+  within [limits of its own](tv-live-contract.md#a-tuners-own-guide).
 - **One guide source per channel.** Mapping tries the administrator's override,
   the channel's guide id, then a name that exactly one guide channel has
   (`livetv.MatchGuide`).
@@ -916,7 +927,10 @@ fetched through a Silo-operated service.
   and skips unchanged writes. It batches up to 50 channels or 2,000 input
   programs, keeping a larger single schedule together. It stores nothing for
   [time without a listing](tv-live-contract.md#time-without-a-listing).
-- **Refresh.** The configured interval belongs to each source. Publication
+- **Refresh.** The configured interval belongs to each source. SiliconDust
+  asks for downloads 20 to 28 hours apart at random, so
+  [a tuner's own guide](tv-live-contract.md#a-tuners-own-guide) keeps a
+  slower schedule. Publication
   can hold a shrinking or expired guide for administrator review. See
   [source refresh](../tv-api.md#administration) for holds and overrides.
 

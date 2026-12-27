@@ -59,7 +59,7 @@ func TestCollectorKeepsProgramsOfEveryDocumentShape(t *testing.T) {
 	late := program("late.example") + channel("late.example", "Late")
 	want := []string{"byid.example", "bycase.example", "named.example", "pinned.example", "late.example", livetv.BoundKey(longID)}
 	for shape, body := range map[string]string{"channels first": channelsFirst.String() + late, "interleaved": interleaved.String() + late} {
-		collect := newCollector("g", mappable, now)
+		collect := newCollector(livetv.GuideSource{ID: "g"}, mappable, now)
 		if _, _, err := (&Parser{}).ParseCounted(t.Context(), strings.NewReader(`<?xml version="1.0"?><tv>`+body+`</tv>`), collect); err != nil {
 			t.Fatalf("%s: %v", shape, err)
 		}
@@ -91,7 +91,7 @@ func TestALateNameDoesNotPublishPartOfAChannel(t *testing.T) {
 	doc := `<?xml version="1.0"?><tv><channel id="k.example"><display-name>Nobody</display-name></channel>` + program(now) +
 		`<channel id="k.example"><display-name>By Name</display-name></channel>` + program(now.Add(time.Hour)) + `</tv>`
 	mappable := []livetv.MappableChannel{{ID: "1", Name: "By Name"}}
-	collect := newCollector("g", mappable, now)
+	collect := newCollector(livetv.GuideSource{ID: "g"}, mappable, now)
 	if _, _, err := (&Parser{}).ParseCounted(t.Context(), strings.NewReader(doc), collect); err != nil {
 		t.Fatal(err)
 	}
@@ -102,5 +102,55 @@ func TestALateNameDoesNotPublishPartOfAChannel(t *testing.T) {
 	}
 	if mapping.Match != livetv.GuideMatchNone || kept != 0 {
 		t.Errorf("mapped %+v with %d of the channel's 2 programs kept; want no mapping and none published", mapping, kept)
+	}
+}
+
+// TestATunerGuideIsKeyedByChannelNumber pins how a tuner's own guide, whose
+// channel ids name stations, reaches channels known by their number: every
+// number of a station gets its programs, wherever the document declares it.
+//
+//nolint:misspell // the format names a program's element "programme"
+func TestATunerGuideIsKeyedByChannelNumber(t *testing.T) {
+	now := utc("2026-12-07T20:00:00Z")
+	program := func(id string) string {
+		return `<programme start="` + now.Format("20060102150405") + `" stop="` + now.Add(time.Hour).Format("20060102150405") + `" channel="` + id + `"><title>` + id + `</title></programme>`
+	}
+	channel := func(id string, names ...string) string {
+		return `<channel id="` + id + `"><display-name>` + strings.Join(names, "</display-name><display-name>") + "</display-name></channel>"
+	}
+	var mappable []livetv.MappableChannel
+	for _, number := range []string{"4.1", "7", "15.1", "115.1"} {
+		mappable = append(mappable, livetv.MappableChannel{ID: number, GuideID: number, Enabled: true})
+	}
+	for name, tc := range map[string]struct {
+		body     string
+		want     []string
+		channels int
+	}{
+		"two numbers in one declaration": {channel("US1", "15.1", "KFOR", "115.1") + program("US1"), []string{"115.1 US1", "15.1 US1"}, 2},
+		"declared twice, once after its program": {channel("US1", "15.1", "KFOR") + program("US1") + channel("US1", "115.1", "KFOR"),
+			[]string{"115.1 US1", "15.1 US1"}, 2},
+		"a program before its channel":         {program("US2") + channel("US2", "7", "WABC"), []string{"7 US2"}, 1},
+		"no number":                            {channel("US3", "KNBC", "4.1 KNBC", "4.") + program("US3"), nil, 0},
+		"one number of two stations":           {channel("US4", "4.1") + channel("US5", "4.1") + program("US5") + program("US4"), []string{"4.1 US4"}, 1},
+		"a number the lineup does not have on": {channel("US6", "99.1", "7") + program("US6"), []string{"7 US6"}, 2},
+	} {
+		collect := newCollector(livetv.GuideSource{ID: "g"}, mappable, now)
+		numbers := newTunerNumbers(collect)
+		if _, _, err := (&Parser{}).ParseCounted(t.Context(), strings.NewReader(`<?xml version="1.0"?><tv>`+tc.body+`</tv>`), numbers); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		channels, err := numbers.finish()
+		if err != nil || channels != tc.channels {
+			t.Errorf("%s: %d channels, %v; want %d", name, channels, err, tc.channels)
+		}
+		var kept []string
+		for p := range collect.drain {
+			kept = append(kept, p.ChannelKey+" "+p.Title)
+		}
+		slices.Sort(kept)
+		if !slices.Equal(kept, tc.want) {
+			t.Errorf("%s: kept %q, want %q", name, kept, tc.want)
+		}
 	}
 }

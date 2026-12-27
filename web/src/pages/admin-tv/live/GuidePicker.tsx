@@ -32,7 +32,7 @@ import { cn } from "@/lib/utils";
 
 import { useSingleFlight } from "../useGuardedEditor";
 import { SUGGESTION_REASON, useGuideSuggestions, type GuideOffer } from "./guideSuggestions";
-import { hasGuide } from "./liveLogic";
+import { hasGuide, hasTunerGuide } from "./liveLogic";
 
 const ALL_GUIDES = "\u0000all";
 /** Where the search looks, as last chosen: it stays for the next channel. */
@@ -56,6 +56,7 @@ const LIST =
  */
 export function GuidePicker({
   channel,
+  source,
   guideSources,
   onPicked,
   disabled = false,
@@ -63,6 +64,8 @@ export function GuidePicker({
   children,
 }: {
   channel: AdminTvSourceChannel;
+  /** The id of the source that lists the channel. */
+  source: string;
   guideSources: readonly AdminTvGuideSource[];
   /** After a pick, or after a pick found the channel changed: read the list again. */
   onPicked: (written?: AdminTvSourceChannel) => void;
@@ -124,6 +127,7 @@ export function GuidePicker({
         {open ? (
           <PickerBody
             channel={channel}
+            source={source}
             guideSources={usable}
             titleId={titleId}
             onDone={(written) => {
@@ -139,11 +143,13 @@ export function GuidePicker({
 
 function PickerBody({
   channel,
+  source,
   guideSources,
   titleId,
   onDone,
 }: {
   channel: AdminTvSourceChannel;
+  source: string;
   guideSources: readonly AdminTvGuideSource[];
   titleId: string;
   /** With the channel as it was written, or without one when it has to be read again. */
@@ -223,7 +229,16 @@ function PickerBody({
   const pick = (offer: GuideOffer) =>
     write(
       { match: "override", guide_source_id: offer.guideSourceId, channel_key: offer.key },
-      t("web.admin.tv.live.suggest.picked", { name: channel.name, guide: offer.label }),
+      t(
+        hasTunerGuide(
+          guideSources.filter((guide) => guide.id === offer.guideSourceId),
+          source,
+          offer.guideSourceId,
+        )
+          ? "web.admin.tv.live.suggest.pickedTuner"
+          : "web.admin.tv.live.suggest.picked",
+        { name: channel.name, guide: offer.label },
+      ),
     );
 
   const isCurrent = (offer: GuideOffer) =>
@@ -448,7 +463,17 @@ function PickerBody({
             </Button>
           ) : null}
         </div>
-        <p className="text-muted-foreground text-xs">{t("web.admin.tv.live.mapping.timing")}</p>
+        <p className="text-muted-foreground text-xs">
+          {t(
+            hasTunerGuide(
+              guideSources,
+              source,
+              hasGuide(channel) ? channel.guide.guide_source_id : undefined,
+            )
+              ? "web.admin.tv.live.mapping.timingTuner"
+              : "web.admin.tv.live.mapping.timing",
+          )}
+        </p>
       </div>
     </div>
   );

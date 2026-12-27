@@ -17,17 +17,17 @@ const (
 	publicationPrograms = 2000
 )
 
-// writtenChannel is a channel a publication went over, and whether that
-// changed anything of it.
+// writtenChannel is a channel a publication went over: whether it is on, and
+// whether that changed anything of it that a viewer can see.
 type writtenChannel struct {
-	id      string
-	changed bool
+	id          string
+	on, changed bool
 }
 
 type publication struct {
-	sourceID   string
-	generation int64
-	channels   map[string]schedule
+	sourceID, tuner string
+	generation      int64
+	channels        map[string]schedule
 }
 
 type schedule struct {
@@ -60,7 +60,10 @@ func lockGeneration(ctx context.Context, tx pgx.Tx, sourceID string, generation 
 	return nil
 }
 
-type lockedChannel struct{ ID, Key string }
+type lockedChannel struct {
+	ID, Key string
+	On      bool
+}
 
 // writeChunk publishes to the channels ids. It checks each mapping again
 // under the lock, then reads the rows in a separate statement to see any
@@ -72,9 +75,9 @@ func (p *Publisher) writeChunk(ctx context.Context, ids []string, now time.Time,
 		if err := lockGeneration(ctx, tx, guide.sourceID, guide.generation); err != nil {
 			return err
 		}
-		rows, err := tx.Query(ctx, `SELECT id, guide_channel_key FROM tv_channels
-			WHERE id = ANY($1) AND `+shownChannels+` AND guide_source_id = $2 AND guide_match IN ('override', 'guide_id', 'name')
-			ORDER BY id FOR NO KEY UPDATE`, ids, guide.sourceID)
+		rows, err := tx.Query(ctx, `SELECT id, guide_channel_key, enabled FROM tv_channels
+			WHERE id = ANY($1) AND `+writtenChannels+` AND guide_source_id = $3 AND guide_match IN ('override', 'guide_id', 'name')
+			ORDER BY id FOR NO KEY UPDATE`, ids, guide.tuner, guide.sourceID)
 		if err != nil {
 			return storeError(err)
 		}
@@ -96,7 +99,7 @@ func (p *Publisher) writeChunk(ctx context.Context, ids []string, now time.Time,
 			}
 			p.openIcons(stored)
 			edits := planPublication(stored, schedule.rows, now)
-			out = append(out, writtenChannel{id: c.ID, changed: edits.changesSchedule()})
+			out = append(out, writtenChannel{id: c.ID, on: c.On, changed: c.On && edits.changesSchedule()})
 			programs.renewIcons = append(programs.renewIcons, edits.renewIcons...)
 			if !edits.changesSchedule() {
 				return nil

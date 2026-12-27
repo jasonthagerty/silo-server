@@ -17,7 +17,7 @@ func (a *keepAdmin) GetGuideSource(context.Context, string) (GuideSource, error)
 	return GuideSource{Enabled: true}, nil
 }
 
-func (a *keepAdmin) RefreshGuideSource(context.Context, string) (Job, error) {
+func (a *keepAdmin) RefreshGuideSourceByItself(context.Context, string) (Job, error) {
 	a.asked++
 	return Job{State: JobQueued}, nil
 }

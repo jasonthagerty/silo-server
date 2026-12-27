@@ -51,7 +51,7 @@ func registerAdminTVGuideSources(reg *Registry) {
 		})
 
 	create := reg.adminTVLiveOperation(reg.hasGuide, http.MethodPost, "/guide-sources", "createAdminTVGuideSource",
-		"Add a guide source: an XMLTV document the server fetches from an address or reads from its TV import directory. It is created turned off; refresh it to read it. The address is stored encrypted and never returned. An eleventh answers 409.", http.StatusConflict)
+		"Add a guide source: an XMLTV document the server fetches from an address or reads from its TV import directory, or a tuner's own guide (tuner_source_id). It is created turned off; refresh it to read it. The address is stored encrypted and never returned. An eleventh answers 409, and so does a second one for one tuner's own guide.", http.StatusConflict)
 	create.DefaultStatus = http.StatusCreated
 	Register(reg, create, func(ctx context.Context, in *AdminTVGuideSourceCreateInput) (*AdminTVGuideSourceCreatedOutput, error) {
 		svc := reg.deps.AdminTVGuide
@@ -98,7 +98,7 @@ func registerAdminTVGuideSourceWrites(reg *Registry) {
 		}
 	}
 	Register(reg, reg.adminTVLiveGuarded(reg.hasGuide, http.MethodPatch, "/guide-sources/{guide_source_id}", "updateAdminTVGuideSource",
-		"Change a guide source; omitted members keep their values. url or file replaces the whole address, headers and allow_private with it, and takes effect at the next refresh; headers or allow_private without url or file answers 422, since the stored address cannot be read back to keep it.", http.StatusNotFound),
+		"Change a guide source; omitted members keep their values. url, file or tuner_source_id replaces the whole address, headers and allow_private with it, and takes effect at the next refresh; headers or allow_private without url or file answers 422, since the stored address cannot be read back to keep it. A tuner whose own guide another guide source reads answers 409.", http.StatusNotFound, http.StatusConflict),
 		func(ctx context.Context, in *AdminTVGuideSourcePatchInput) (*AdminTVGuideSourceOutput, error) {
 			svc := reg.deps.AdminTVGuide
 			if p := rejectNonNullableNulls(in.RawBody, nil); p != nil {
@@ -208,7 +208,7 @@ func registerAdminTVGuideActions(reg *Registry) {
 	})
 
 	Register(reg, reg.adminTVLiveGuarded(reg.hasGuide, http.MethodPut, "/channels/{channel_id}/guide", "putAdminTVChannelGuide",
-		"Set a live channel's guide mapping: a guide channel chosen by hand, no guide at all, or back to automatic matching. If-Match takes the channel's validator. The change shows in the guide once the guide source has been read again: the server queues that refresh itself, at most once every five minutes a guide source, so it is usually a matter of minutes and never longer than the guide source's own schedule. A scheduled channel has no guide mapping and answers 422.", http.StatusNotFound),
+		"Set a live channel's guide mapping: a guide channel chosen by hand, no guide at all, or back to automatic matching. If-Match takes the channel's validator. The change shows in the guide once the guide source has been read again: the server queues that refresh itself, at most once every five minutes a guide source, so it is usually a matter of minutes, and never longer than the guide source's own schedule. A tuner's own guide that was read is not queued: the change waits for that guide's next scheduled refresh or an administrator's refresh. A scheduled channel has no guide mapping and answers 422.", http.StatusNotFound),
 		func(ctx context.Context, in *AdminTVChannelGuideInput) (*AdminTVSourceChannelOutput, error) {
 			svc := reg.deps.AdminTVGuide
 			lineup, p := reg.adminTV()

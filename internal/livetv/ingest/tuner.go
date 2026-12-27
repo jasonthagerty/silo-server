@@ -115,6 +115,31 @@ func (a *Tuner) discover(ctx context.Context, client *http.Client, base *url.URL
 	return d, err
 }
 
+// DeviceAuth reads the key the device has now to its maker's services, such
+// as its own guide, from its discovery document. The key is a credential that
+// changes every few hours: it is read here alone, so no lineup, test result or
+// stored config can hold it. A device that gives none is
+// livetv.ErrUnsupportedSource.
+func (a *Tuner) DeviceAuth(ctx context.Context, config livetv.SourceConfig) (livetv.Secret, error) {
+	base, err := tunerBase(config)
+	if err != nil {
+		return livetv.Secret{}, err
+	}
+	c, _ := a.clients.get(livetv.SourceRef{}, tunerPolicy(base))
+	defer c.closeIdle()
+	var device struct {
+		DeviceAuth string `json:"DeviceAuth"`
+	}
+	if err := a.readJSON(ctx, c.document, base.JoinPath("discover.json"), &device); err != nil {
+		return livetv.Secret{}, err
+	}
+	auth := livetv.NewSecret(strings.TrimSpace(device.DeviceAuth))
+	if auth.IsZero() {
+		return auth, livetv.ErrUnsupportedSource
+	}
+	return auth, nil
+}
+
 // Lineup reads the device's lineup. It never opens a stream. The lineup is
 // read from the device's own lineup address when that is on its host, and
 // from lineup.json beside discover.json otherwise.

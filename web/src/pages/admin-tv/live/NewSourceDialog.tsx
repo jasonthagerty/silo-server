@@ -15,6 +15,7 @@ import {
 } from "@/api/v2/adminTvLive";
 import { readableErrorText } from "@/api/v2/request";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import {
   Dialog,
   DialogContent,
@@ -36,6 +37,7 @@ import {
   addressBody,
   addressProblem,
   emptyAddress,
+  guideTuners,
   sourceOfFile,
   streamLimitOf,
   type AddressProblem,
@@ -84,7 +86,8 @@ function useSourceAt(of: "source" | "guide", url: string): string | undefined {
  * screen: what it is, its name, where it is read from. A channel source can be
  * tried before it is stored. What is added is on from the start; the channels
  * of a source start off. A guide is offered once a source was added, so that
- * its channels can be picked by whether they have listings.
+ * its channels can be picked by whether they have listings; a tuner's own guide
+ * can be added along with the tuner.
  */
 export function NewSourceDialog({
   initialKind,
@@ -107,6 +110,7 @@ export function NewSourceDialog({
   const [problem, setProblem] = useState<AddressProblem | null>(null);
   // A tuner found on the network, or "manual" for one named by its address.
   const [device, setDevice] = useState<string>("");
+  const [ownGuide, setOwnGuide] = useState(false);
   const [limit, setLimit] = useState("1");
   const [limitError, setLimitError] = useState(false);
   const [tested, setTested] = useState<AdminTvSourceTestResult | null>(null);
@@ -119,6 +123,7 @@ export function NewSourceDialog({
   const nameId = useId();
   const addressId = useId();
   const limitId = useId();
+  const ownGuideId = useId();
   const selectedKind = useRef<HTMLInputElement>(null);
   const content = useRef<HTMLDivElement>(null);
   // The button that was pressed is gone with the first step: the dialog itself
@@ -142,6 +147,10 @@ export function NewSourceDialog({
 
   const sources = useAdminTvSources().data ?? [];
   const guides = useAdminTvGuideSources().data ?? [];
+  const tunersToGuide: { id: string; name: string }[] = guideTuners(sources, guides);
+  // The tuner just added may not be in the list read before it.
+  if (added?.kind === "tuner" && !tunersToGuide.some((tuner) => tuner.id === added.id))
+    tunersToGuide.unshift(added);
   const existing: readonly AnySource[] =
     kind === "guide" ? guides : sources.filter((source) => source.kind === kind);
   const lookedUp = useSourceAt(
@@ -245,10 +254,26 @@ export function NewSourceDialog({
             enabled: true,
             ...(kind === "playlist" ? { stream_limit: streamLimitOf(limit) ?? 1 } : {}),
           });
+          let guideFailure: unknown;
+          // Before its channels load: new channels ask for the guides there are.
+          if (kind === "tuner" && ownGuide)
+            await createAdminTvGuideSource({
+              name: name.trim(),
+              enabled: true,
+              tuner_source_id: created.id,
+            }).catch((err: unknown) => {
+              guideFailure = err;
+            });
           // Its channels load while a guide is offered; its page follows the same refresh.
           void refreshAdminTvSource(created.id).catch(() => undefined);
+          if (kind === "tuner" && ownGuide && !guideFailure) return onCreated(kind, created.id);
           setAdded({ kind, id: created.id, name: created.name });
           reset({ kind: "guide" });
+          if (guideFailure) {
+            // The tuner is added: only its guide is left to try again.
+            setAddress({ ...emptyAddress("tuner"), value: created.id });
+            fail(guideFailure);
+          }
         }
       } catch (err) {
         fail(err);
@@ -461,6 +486,7 @@ export function NewSourceDialog({
                 }}
                 stored={false}
                 files={kind !== "tuner"}
+                tuners={kind === "guide" ? tunersToGuide : undefined}
                 what={kind}
                 problem={problem}
                 refusal={refusedAddress}
@@ -472,6 +498,24 @@ export function NewSourceDialog({
                     : undefined
                 }
               />
+            ) : null}
+
+            {kind === "tuner" ? (
+              <div className="flex items-start gap-2.5">
+                <Checkbox
+                  id={ownGuideId}
+                  className="mt-0.5"
+                  checked={ownGuide}
+                  aria-describedby={`${ownGuideId}-help`}
+                  onCheckedChange={(checked) => setOwnGuide(checked === true)}
+                />
+                <div className="min-w-0 space-y-1">
+                  <Label htmlFor={ownGuideId}>{t("web.admin.tv.live.new.tunerGuide")}</Label>
+                  <p id={`${ownGuideId}-help`} className="text-muted-foreground text-xs">
+                    {t("web.admin.tv.live.address.tunerGuideHelp")}
+                  </p>
+                </div>
+              </div>
             ) : null}
 
             {kind === "playlist" ? (

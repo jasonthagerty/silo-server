@@ -45,6 +45,8 @@ import {
   emptyAddress,
   guideSourceDetailsOf,
   guideSourcePatch,
+  guideTuners,
+  TUNER_GUIDE_REFRESH_CHOICES,
   type AddressProblem,
   type GuideSourceDetails,
 } from "./liveLogic";
@@ -53,6 +55,7 @@ import {
   adminTvLiveKeys,
   useAdminTvGuideChannels,
   useAdminTvGuideSources,
+  useAdminTvSources,
   useInvalidateAdminTvLive,
   useRefreshJob,
   useRereadAfterRefresh,
@@ -68,6 +71,10 @@ import {
 import { latestHealth, lostListings } from "./sourceHealth";
 import { useHeldRefresh } from "./HeldRefresh";
 import { RefreshPanel } from "./RefreshPanel";
+
+/** How often the page looks for the first read of a tuner's own guide it just added, and for how long. */
+const FIRST_READ_EVERY_MS = 3_000;
+const FIRST_READ_WITHIN_MS = 180_000;
 
 const DETAIL_LABEL: Record<keyof GuideSourceDetails, MessageKey> = {
   name: "web.admin.tv.live.field.name",
@@ -113,7 +120,9 @@ function GuideSourceEditor({ initial }: { initial: Guarded<AdminTvGuideSource> }
   );
   const source = editor.value;
   // The status follows the server; the form keeps the record it was opened with.
-  const health = latestHealth(source, useAdminTvGuideSources().data);
+  const guides = useAdminTvGuideSources().data;
+  const health = latestHealth(source, guides);
+  const tuners = guideTuners(useAdminTvSources().data ?? [], guides ?? [], source.id);
   useDocumentTitle(source.name);
 
   const [details, setDetails] = useState(() => guideSourceDetailsOf(source));
@@ -190,8 +199,22 @@ function GuideSourceEditor({ initial }: { initial: Guarded<AdminTvGuideSource> }
     reread,
   );
   // Added just now: read at once, so that its listings are matched to channels.
+  // The server reads a tuner's own guide itself; the page looks for the result.
   const justAdded = useJustAdded();
-  useStartOnce(justAdded && source.status === "never_refreshed", () => void startRefresh());
+  const ownGuide = !!source.tuner_source_id;
+  useStartOnce(
+    justAdded && !ownGuide && source.status === "never_refreshed",
+    () => void startRefresh(),
+  );
+  const [firstReadLate, setFirstReadLate] = useState(false);
+  useEffect(() => {
+    const timer = setTimeout(() => setFirstReadLate(true), FIRST_READ_WITHIN_MS);
+    return () => clearTimeout(timer);
+  }, []);
+  useAdminTvGuideSources({
+    enabled: justAdded && ownGuide && health.status === "never_refreshed" && !firstReadLate,
+    everyMs: FIRST_READ_EVERY_MS,
+  });
   const heldRefresh = useHeldRefresh(
     guideHeld(health),
     true,
@@ -329,7 +352,7 @@ function GuideSourceEditor({ initial }: { initial: Guarded<AdminTvGuideSource> }
       <TvWriteError
         error={error}
         fieldErrors={fieldErrors}
-        placed={["name", "url", "file", "headers", "allow_private"]}
+        placed={["name", "url", "file", "headers", "allow_private", "tuner_source_id"]}
       />
 
       <RefreshPanel
@@ -387,6 +410,8 @@ function GuideSourceEditor({ initial }: { initial: Guarded<AdminTvGuideSource> }
             stored={source.config_present}
             origin={source.address_origin}
             file={source.address_file}
+            tunerGuide={source.tuner_source_id}
+            tuners={tuners}
             what="guide"
             problem={problem}
             refusal={addressRefusal(t, fieldErrors, address.value, "guide")}
@@ -397,6 +422,11 @@ function GuideSourceEditor({ initial }: { initial: Guarded<AdminTvGuideSource> }
             value={details.refreshSeconds}
             onChange={(refreshSeconds) => setDetails({ ...details, refreshSeconds })}
             help={t("web.admin.tv.live.guide.refreshEveryHelp")}
+            offered={
+              address.mode === "tuner" || (address.mode === "keep" && source.tuner_source_id)
+                ? TUNER_GUIDE_REFRESH_CHOICES
+                : undefined
+            }
           />
         </fieldset>
       </DetailCard>

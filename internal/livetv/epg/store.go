@@ -67,7 +67,7 @@ const (
 const sourceColumns = `id, name, enabled, config_ciphertext <> '', config_generation, published_generation,
 	refresh_interval_seconds, status, status_code, last_refresh_at, channel_count, program_count, revision, created_at, updated_at,
 	held_channels, held_programs, held_since, channels_generation, last_success_at, failing_since, consecutive_failures,
-	early_refresh_at, listings_until, early_idle_at, channels_lost, channels_gained`
+	early_refresh_at, listings_until, early_idle_at, channels_lost, channels_gained, tuner_read_at`
 
 func scanSource(row pgx.CollectableRow) (livetv.GuideSource, error) {
 	var (
@@ -80,7 +80,7 @@ func scanSource(row pgx.CollectableRow) (livetv.GuideSource, error) {
 	err := row.Scan(&s.ID, &s.Name, &s.Enabled, &s.ConfigPresent, &s.ConfigGeneration, &s.PublishedGeneration,
 		&interval, &status, &s.StatusCode, &s.LastRefreshAt, &s.ChannelCount, &s.ProgramCount, &s.Revision, &s.CreatedAt, &s.UpdatedAt,
 		&held.Channels, &held.Programs, &heldSince, &s.ChannelsGeneration, &s.LastSuccessAt, &s.FailingSince, &s.Failures,
-		&s.EarlyRefreshAt, &s.ListingsUntil, &s.EarlyIdleAt, &s.ChannelsLost, &s.ChannelsGained)
+		&s.EarlyRefreshAt, &s.ListingsUntil, &s.EarlyIdleAt, &s.ChannelsLost, &s.ChannelsGained, &s.TunerReadAt)
 	s.RefreshInterval, s.Status = time.Duration(interval)*time.Second, livetv.SourceStatus(status)
 	if s.Status == livetv.SourceHeld && heldSince != nil {
 		held.Since = *heldSince
@@ -96,7 +96,7 @@ func (s *Store) ListGuideSources(ctx context.Context) ([]livetv.GuideSource, err
 	}
 	sources, err := pgx.CollectRows(rows, scanSource)
 	for i := range sources {
-		s.describeAddress(ctx, &sources[i])
+		s.describeAddress(ctx, s.pool, &sources[i])
 	}
 	return sources, storeError(err)
 }
@@ -104,21 +104,28 @@ func (s *Store) ListGuideSources(ctx context.Context) ([]livetv.GuideSource, err
 func (s *Store) GetGuideSource(ctx context.Context, id string) (livetv.GuideSource, error) {
 	source, err := getSource(ctx, s.pool, id, "")
 	if err == nil {
-		s.describeAddress(ctx, &source)
+		s.describeAddress(ctx, s.pool, &source)
 	}
 	return source, err
 }
 
 // describeAddress sets what an administrator may read of a source's stored
-// address: AddressOrigin or AddressFile, and MissingFile on a source whose
-// file was not found. An address that cannot be read sets none.
-func (s *Store) describeAddress(ctx context.Context, source *livetv.GuideSource) {
+// address: AddressOrigin, AddressFile or TunerSourceID with TunerIdle, and
+// MissingFile on a source whose file was not found. An address that cannot be
+// read sets none.
+func (s *Store) describeAddress(ctx context.Context, db querier, source *livetv.GuideSource) {
 	if !source.ConfigPresent {
 		return
 	}
-	config, _, err := s.Config(ctx, source.ID)
+	config, _, err := s.config(ctx, db, source.ID, false)
 	if err != nil {
 		return
+	}
+	if source.TunerSourceID = config.TunerSourceID; source.TunerSourceID != "" {
+		var ready bool
+		err := db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM tv_sources s WHERE s.id = $1 AND s.enabled
+			AND EXISTS (SELECT 1 FROM tv_channels c WHERE c.source_id = s.id))`, source.TunerSourceID).Scan(&ready)
+		source.TunerIdle = err != nil || !ready
 	}
 	source.AddressOrigin, source.AddressFile = livetv.AddressOrigin(config.Location.URL), config.Location.File
 	if source.Status == livetv.SourceFailed && source.StatusCode == livetv.FailureFileNotFound {
@@ -163,7 +170,7 @@ func (s *Store) CreateGuideSource(ctx context.Context, edit livetv.GuideSourceEd
 		if err := auditmutation.LockActors(ctx, tx); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('tv-guide-sources', 0))`); err != nil {
+		if err := lockGuideSources(ctx, tx); err != nil {
 			return err
 		}
 		var count int
@@ -173,13 +180,22 @@ func (s *Store) CreateGuideSource(ctx context.Context, edit livetv.GuideSourceEd
 		if count >= livetv.MaxGuideSources {
 			return livetv.ErrLimitReached
 		}
-		ciphertext, generation, err := s.sealConfig(id.String(), edit.Config, 0)
-		if err != nil {
-			return err
-		}
 		interval := livetv.DefaultGuideRefresh
 		if edit.RefreshInterval != nil {
 			interval = *edit.RefreshInterval
+		}
+		if edit.Config != nil && edit.Config.TunerSourceID != "" {
+			if err := s.checkTuner(ctx, tx, id.String(), edit.Config.TunerSourceID); err != nil {
+				return err
+			}
+			var err error
+			if interval, err = tunerInterval(interval, edit.RefreshInterval); err != nil {
+				return err
+			}
+		}
+		ciphertext, generation, err := s.sealConfig(id.String(), edit.Config, 0)
+		if err != nil {
+			return err
 		}
 		enabled := edit.Enabled != nil && *edit.Enabled
 		rows, err := tx.Query(ctx, `
@@ -192,6 +208,7 @@ func (s *Store) CreateGuideSource(ctx context.Context, edit livetv.GuideSourceEd
 		if created, err = pgx.CollectExactlyOneRow(rows, scanSource); err != nil {
 			return err
 		}
+		s.describeAddress(ctx, tx, &created)
 		audit, err = livetv.RecordGuideSource(ctx, tx, nil, &created)
 		return err
 	})
@@ -199,8 +216,56 @@ func (s *Store) CreateGuideSource(ctx context.Context, edit livetv.GuideSourceEd
 		return livetv.GuideSource{}, storeError(err)
 	}
 	publishAudit(ctx, audit)
-	s.describeAddress(ctx, &created)
 	return created, nil
+}
+
+// checkTuner refuses a tuner guide whose tuner source is not there, is no
+// tuner, or has another guide source for its own guide. The caller holds the
+// lock on the guide sources, so two writes cannot both pass; the tuner's row
+// is locked here, so it cannot be deleted before the write commits.
+func (s *Store) checkTuner(ctx context.Context, tx pgx.Tx, id, tunerSourceID string) error {
+	var kind string
+	err := tx.QueryRow(ctx, `SELECT kind FROM tv_sources WHERE id = $1 FOR KEY SHARE`, tunerSourceID).Scan(&kind)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && kind != string(tv.SourceKindTuner) {
+		return &livetv.FieldError{Field: "tuner_source_id", Detail: "names no tuner source"}
+	}
+	if err != nil {
+		return err
+	}
+	rows, err := tx.Query(ctx, `SELECT id FROM tv_epg_sources WHERE id <> $1 AND config_ciphertext <> ''`, id)
+	if err != nil {
+		return err
+	}
+	others, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return err
+	}
+	for _, other := range others {
+		// One that cannot be opened is not known to be the tuner's.
+		if config, _, err := s.config(ctx, tx, other, false); err == nil && config.TunerSourceID == tunerSourceID {
+			return livetv.ErrTunerGuideInUse
+		}
+	}
+	return nil
+}
+
+// tunerInterval is a tuner guide's refresh interval: what an edit gives, or
+// the one it had, unless that was another guide's and too short.
+func tunerInterval(had time.Duration, given *time.Duration) (time.Duration, error) {
+	switch {
+	case had == 0 || had >= livetv.MinTunerGuideRefresh:
+		return had, nil
+	case given != nil:
+		return 0, &livetv.FieldError{Field: "refresh_interval_seconds", Detail: "for a tuner's own guide 0, or from 72000 to 604800 seconds"}
+	}
+	return livetv.DefaultTunerGuideRefresh, nil
+}
+
+// lockGuideSources lets one write at a time count or compare the guide
+// sources.
+func lockGuideSources(ctx context.Context, tx pgx.Tx) error {
+	_, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('tv-guide-sources', 0))`)
+	return err
 }
 
 // publishAudit publishes an audit row once the write that recorded it has
@@ -223,12 +288,22 @@ func (s *Store) UpdateGuideSource(ctx context.Context, id string, revision int64
 		if err := auditmutation.LockActors(ctx, tx); err != nil {
 			return err
 		}
+		if edit.Config != nil && edit.Config.TunerSourceID != "" {
+			if err := lockGuideSources(ctx, tx); err != nil {
+				return err
+			}
+		}
 		current, err := getSource(ctx, tx, id, "FOR UPDATE")
 		if err != nil {
 			return err
 		}
 		if current.Revision != revision {
 			return livetv.ErrStale
+		}
+		s.describeAddress(ctx, tx, &current)
+		if edit.Config != nil && edit.Config.TunerSourceID != "" && edit.Config.TunerSourceID == current.TunerSourceID {
+			// The guide it has: what was read of it stays, and when.
+			edit.Config = nil
 		}
 		name, enabled, interval := current.Name, current.Enabled, current.RefreshInterval
 		if edit.Name != nil {
@@ -240,6 +315,19 @@ func (s *Store) UpdateGuideSource(ctx context.Context, id string, revision int64
 		if edit.RefreshInterval != nil {
 			interval = *edit.RefreshInterval
 		}
+		tuner := current.TunerSourceID
+		if edit.Config != nil {
+			if tuner = edit.Config.TunerSourceID; tuner != "" {
+				if err := s.checkTuner(ctx, tx, id, tuner); err != nil {
+					return err
+				}
+			}
+		}
+		if tuner != "" {
+			if interval, err = tunerInterval(interval, edit.RefreshInterval); err != nil {
+				return err
+			}
+		}
 		config := `config_ciphertext`
 		args := []any{id, name, enabled, int(interval / time.Second)}
 		if edit.Config != nil {
@@ -250,8 +338,15 @@ func (s *Store) UpdateGuideSource(ctx context.Context, id string, revision int64
 			// What the old address answered says nothing of the new one.
 			config = `$5, config_generation = $6, status = 'never_refreshed', status_code = '', last_refresh_at = NULL,
 				failing_since = NULL, consecutive_failures = 0, early_refresh_at = NULL, listings_until = NULL, early_idle_at = NULL,
-				held_channels = 0, held_programs = 0, held_since = NULL`
+				held_channels = 0, held_programs = 0, held_since = NULL, tuner_read_at = NULL`
 			args = append(args, ciphertext, generation)
+			if current.TunerSourceID != "" {
+				// What the tuner's guide stored for channels that are off, which
+				// no publication from the new address goes over.
+				if err := s.clearOffChannels(ctx, tx, id); err != nil {
+					return err
+				}
+			}
 		}
 		rows, err := tx.Query(ctx, `
 			UPDATE tv_epg_sources SET name = $2, enabled = $3, refresh_interval_seconds = $4, config_ciphertext = `+config+`,
@@ -263,6 +358,7 @@ func (s *Store) UpdateGuideSource(ctx context.Context, id string, revision int64
 		if updated, err = pgx.CollectExactlyOneRow(rows, scanSource); err != nil {
 			return err
 		}
+		s.describeAddress(ctx, tx, &updated)
 		audit, err = livetv.RecordGuideSource(ctx, tx, &current, &updated)
 		return err
 	})
@@ -270,8 +366,27 @@ func (s *Store) UpdateGuideSource(ctx context.Context, id string, revision int64
 		return livetv.GuideSource{}, storeError(err)
 	}
 	publishAudit(ctx, audit)
-	s.describeAddress(ctx, &updated)
 	return updated, nil
+}
+
+// clearOffChannels deletes what a guide source published to channels that are
+// off. The caller holds the source's row, as a publication does before it takes
+// a channel, and the channels are taken in id order, as every writer of several
+// takes them.
+func (s *Store) clearOffChannels(ctx context.Context, tx pgx.Tx, id string) error {
+	rows, err := tx.Query(ctx, `
+		SELECT id FROM tv_channels
+		WHERE NOT enabled AND id IN (SELECT channel_id FROM tv_epg_programs WHERE epg_source_id = $1)
+		ORDER BY id FOR NO KEY UPDATE`, id)
+	if err != nil {
+		return err
+	}
+	channels, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, `DELETE FROM tv_epg_programs WHERE epg_source_id = $1 AND channel_id = ANY($2)`, id, channels)
+	return err
 }
 
 // DeleteGuideSourceChannels deletes a guide source and its programs, and
@@ -293,6 +408,7 @@ func (s *Store) DeleteGuideSourceChannels(ctx context.Context, id string, revisi
 		if current.Revision != revision {
 			return livetv.ErrStale
 		}
+		s.describeAddress(ctx, tx, &current)
 		// Every channel the source fed: those mapped to it, and those an
 		// administrator mapped away that still carry a program of it on
 		// air. They are taken in id order, as every writer of several
@@ -314,6 +430,17 @@ func (s *Store) DeleteGuideSourceChannels(ctx context.Context, id string, revisi
 			WHERE guide_source_id = $1`, id); err != nil {
 			return err
 		}
+		if current.TunerSourceID != "" {
+			// It stored programs for channels that are off too, which are
+			// told to no viewer.
+			rows, err := tx.Query(ctx, `SELECT id FROM tv_channels WHERE id = ANY($1) AND enabled ORDER BY id`, channels)
+			if err != nil {
+				return err
+			}
+			if channels, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
+				return err
+			}
+		}
 		// Its programs go with it, by cascade.
 		if _, err := tx.Exec(ctx, `DELETE FROM tv_epg_sources WHERE id = $1`, id); err != nil {
 			return err
@@ -331,10 +458,11 @@ func (s *Store) DeleteGuideSourceChannels(ctx context.Context, id string, revisi
 // storedConfig is a GuideSourceConfig as it is encrypted. Secret encodes
 // as its redaction, so the text is copied out here, and only here.
 type storedConfig struct {
-	URL          string            `json:"url,omitempty"`
-	File         string            `json:"file,omitempty"`
-	Headers      map[string]string `json:"headers,omitempty"`
-	AllowPrivate bool              `json:"allow_private,omitempty"`
+	URL           string            `json:"url,omitempty"`
+	File          string            `json:"file,omitempty"`
+	Headers       map[string]string `json:"headers,omitempty"`
+	AllowPrivate  bool              `json:"allow_private,omitempty"`
+	TunerSourceID string            `json:"tuner_source_id,omitempty"`
 }
 
 // sealConfig encrypts config for the source id, and answers its generation:
@@ -346,7 +474,8 @@ func (s *Store) sealConfig(id string, config *livetv.GuideSourceConfig, current 
 	if s.cipher == nil {
 		return "", 0, errors.New("epg: no cipher to store a guide source's address")
 	}
-	stored := storedConfig{URL: config.Location.URL.Reveal(), File: strings.TrimSpace(config.Location.File), AllowPrivate: config.AllowPrivate}
+	stored := storedConfig{URL: config.Location.URL.Reveal(), File: strings.TrimSpace(config.Location.File), AllowPrivate: config.AllowPrivate,
+		TunerSourceID: config.TunerSourceID}
 	if len(config.Headers) > 0 {
 		stored.Headers = make(map[string]string, len(config.Headers))
 		for name, value := range config.Headers {
@@ -362,20 +491,20 @@ func (s *Store) sealConfig(id string, config *livetv.GuideSourceConfig, current 
 }
 
 func (s *Store) Config(ctx context.Context, id string) (livetv.GuideSourceConfig, int64, error) {
-	return s.config(ctx, id, false)
+	return s.config(ctx, s.pool, id, false)
 }
 
 func (s *Store) EnabledConfig(ctx context.Context, id string) (livetv.GuideSourceConfig, int64, error) {
-	return s.config(ctx, id, true)
+	return s.config(ctx, s.pool, id, true)
 }
 
-func (s *Store) config(ctx context.Context, id string, requireEnabled bool) (livetv.GuideSourceConfig, int64, error) {
+func (s *Store) config(ctx context.Context, db querier, id string, requireEnabled bool) (livetv.GuideSourceConfig, int64, error) {
 	var (
 		enabled    bool
 		ciphertext string
 		generation int64
 	)
-	err := s.pool.QueryRow(ctx, `SELECT enabled, config_ciphertext, config_generation FROM tv_epg_sources WHERE id = $1`, id).Scan(&enabled, &ciphertext, &generation)
+	err := db.QueryRow(ctx, `SELECT enabled, config_ciphertext, config_generation FROM tv_epg_sources WHERE id = $1`, id).Scan(&enabled, &ciphertext, &generation)
 	if err != nil {
 		return livetv.GuideSourceConfig{}, 0, storeError(err)
 	}
@@ -394,7 +523,8 @@ func (s *Store) config(ctx context.Context, id string, requireEnabled bool) (liv
 	if err := json.Unmarshal([]byte(plain), &stored); err != nil {
 		return livetv.GuideSourceConfig{}, 0, fmt.Errorf("epg: read guide source config: %w", err)
 	}
-	config := livetv.GuideSourceConfig{Location: livetv.Location{URL: livetv.NewSecret(stored.URL), File: stored.File}, AllowPrivate: stored.AllowPrivate}
+	config := livetv.GuideSourceConfig{Location: livetv.Location{URL: livetv.NewSecret(stored.URL), File: stored.File}, AllowPrivate: stored.AllowPrivate,
+		TunerSourceID: stored.TunerSourceID}
 	if len(stored.Headers) > 0 {
 		config.Headers = make(map[string]livetv.Secret, len(stored.Headers))
 		for name, value := range stored.Headers {
@@ -557,10 +687,13 @@ func (s *Store) Mappable(ctx context.Context) ([]livetv.MappableChannel, error) 
 // off, when imports ask for no guide refresh. Give all enabled guides a
 // chance to match those channels by name. An individual switch needs no
 // such pass, since guides also match channels that are off.
+//
+// A tuner's own guide is listed only for the channels of its tuner and those
+// mapped to it by hand (livetv.GuideSource.Serves).
 func (s *Store) GuideSourcesFor(ctx context.Context, channelIDs []string, wholeSource bool) ([]string, error) {
 	rows, err := s.pool.Query(ctx, `
 		SELECT DISTINCT COALESCE(guide_source_id, ''), guide_match = 'none',
-			CASE WHEN guide_match = 'none' AND NOT $2 THEN guide_id ELSE '' END
+			CASE WHEN guide_match = 'none' AND NOT $2 THEN guide_id ELSE '' END, source_id, guide_match = 'override'
 		FROM tv_channels WHERE id = ANY($1) AND `+shownChannels+` AND guide_match NOT IN ('off', 'shared_id')`, channelIDs, wholeSource)
 	if err != nil {
 		return nil, storeError(err)
@@ -569,6 +702,8 @@ func (s *Store) GuideSourcesFor(ctx context.Context, channelIDs []string, wholeS
 		Source    string
 		Unmatched bool
 		GuideID   string
+		Live      string
+		ByHand    bool
 	}
 	found, err := pgx.CollectRows(rows, pgx.RowToStructByPos[turned])
 	if err != nil {
@@ -601,7 +736,19 @@ func (s *Store) GuideSourcesFor(ctx context.Context, channelIDs []string, wholeS
 		return nil, storeError(err)
 	}
 	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	return ids, storeError(err)
+	if err != nil {
+		return nil, storeError(err)
+	}
+	guides, err := s.ListGuideSources(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(ids, func(id string) bool {
+		i := slices.IndexFunc(guides, func(g livetv.GuideSource) bool { return g.ID == id })
+		return i >= 0 && guides[i].TunerSourceID != "" && !slices.ContainsFunc(found, func(c turned) bool {
+			return guides[i].Serves(c.Live) || c.ByHand && c.Source == id
+		})
+	}), nil
 }
 
 // ShownChannelsOf lists the live channels that are on of sourceIDs, or of
@@ -756,6 +903,11 @@ func compact(values []string) []string {
 // In the same transaction the channel loses, from now on, the programs of
 // any guide channel it is no longer mapped to; an override's own programs
 // come with its source's next refresh.
+//
+// A channel that is matched automatically, and is to be, changes its
+// placeholder alone. One set back to automatic is stored as unmatched; when
+// mapping names the guide channel it has, which the caller is about to match it
+// to, it keeps that one's programs.
 func (s *Store) SetChannelMapping(ctx context.Context, channelID string, channelRevision int64, mapping livetv.GuideMapping, audit *MappingAudit) (livetv.SourceChannel, error) {
 	if err := validateMapping(mapping); err != nil {
 		return livetv.SourceChannel{}, err
@@ -795,28 +947,33 @@ func (s *Store) SetChannelMapping(ctx context.Context, channelID string, channel
 		if mapping.Placeholder >= 0 {
 			placeholder = mapping.Placeholder
 		}
-		source, key := mapping.GuideSourceID, mapping.ChannelKey
-		if mapping.Match != livetv.GuideMatchOverride {
-			source, key = "", ""
+		automatic := mapping.Match == livetv.GuideMatchNone && current.Guide.Match != livetv.GuideMatchOverride && current.Guide.Match != livetv.GuideMatchOff
+		next := mapping
+		if automatic {
+			next = current.Guide
+		} else if mapping.Match != livetv.GuideMatchOverride {
+			next.GuideSourceID, next.ChannelKey = "", ""
 		}
 		if _, err := tx.Exec(ctx, `
 			UPDATE tv_channels SET guide_source_id = NULLIF($2, ''), guide_channel_key = $3, guide_match = $4, placeholder_seconds = $5,
 				revision = revision + 1, updated_at = now()
-			WHERE id = $1`, channelID, source, key, string(mapping.Match), int(placeholder/time.Second)); err != nil {
+			WHERE id = $1`, channelID, next.GuideSourceID, next.ChannelKey, string(next.Match), int(placeholder/time.Second)); err != nil {
 			return err
 		}
-		keep := source
-		if current.Guide.GuideSourceID != source || current.Guide.ChannelKey != key {
-			// Another guide channel: what is there is the old one's, of the
-			// same source too, and a refresh that finds the new one missing
-			// would keep it.
-			keep = ""
-		}
-		if _, err := clearGuideRows(ctx, tx, channelID, keep, s.now()); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(ctx, `DELETE FROM tv_channel_guide_misses WHERE channel_id = $1`, channelID); err != nil {
-			return err
+		if !automatic {
+			keep := mapping.GuideSourceID
+			if mapping.Match == livetv.GuideMatchOff || current.Guide.GuideSourceID != keep || current.Guide.ChannelKey != mapping.ChannelKey {
+				// Another guide channel: what is there is the old one's, of the
+				// same source too, and a refresh that finds the new one missing
+				// would keep it.
+				keep = ""
+			}
+			if _, err := clearGuideRows(ctx, tx, channelID, keep, s.now()); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `DELETE FROM tv_channel_guide_misses WHERE channel_id = $1`, channelID); err != nil {
+				return err
+			}
 		}
 		if out, err = s.sourceChannel(ctx, tx, channelID, ""); err != nil {
 			return err
@@ -879,9 +1036,9 @@ func validateEdit(edit livetv.GuideSourceEdit) error {
 	if edit.Config == nil {
 		return nil
 	}
-	location := edit.Config.Location
-	location.File = strings.TrimSpace(location.File)
-	return livetv.ValidateLocation("", location, edit.Config.Headers, edit.Config.AllowPrivate)
+	config := *edit.Config
+	config.Location.File = strings.TrimSpace(config.Location.File)
+	return livetv.ValidateGuideConfig(config)
 }
 
 func storeError(err error) error {

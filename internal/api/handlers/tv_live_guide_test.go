@@ -27,6 +27,10 @@ func (r *heldRefresher) Refresh(ctx context.Context, _ string, _ bool) (livetv.P
 	return livetv.PublishResult{}, nil
 }
 
+func (r *heldRefresher) RefreshByItself(ctx context.Context, id string) (livetv.PublishResult, error) {
+	return r.Refresh(ctx, id, false)
+}
+
 // TestGuideRefreshesRunOneAtATime starts refreshes of three guide sources
 // at once: while one runs the others wait, so one refresh's memory is the
 // most the guide part holds, and each runs in its turn.
@@ -39,7 +43,7 @@ func TestGuideRefreshesRunOneAtATime(t *testing.T) {
 			done atomic.Int32
 		)
 		for _, id := range []string{"a", "b", "c"} {
-			work := guide.refreshWork(id, false)
+			work := guide.refreshWork(id, guide.read(false))
 			wg.Go(func() {
 				if _, err := work(t.Context()); err != nil {
 					t.Errorf("refresh %s: %v", id, err)

@@ -134,6 +134,10 @@ func (a *Admin) RefreshGuideSource(ctx context.Context, id string) (livetv.Job, 
 	return a.refreshGuideSource(ctx, id, a.Jobs.Start)
 }
 
+func (a *Admin) RefreshGuideSourceByItself(ctx context.Context, id string) (livetv.Job, error) {
+	return a.RefreshGuideSource(ctx, id)
+}
+
 func (a *Admin) refreshGuideSource(ctx context.Context, id string, start startJob) (livetv.Job, error) {
 	source, err := a.Guide.GetGuideSource(ctx, id)
 	if err != nil {
@@ -142,7 +146,7 @@ func (a *Admin) refreshGuideSource(ctx context.Context, id string, start startJo
 	return start(livetv.JobGuideRefresh, id, func(ctx context.Context) (livetv.JobOutcome, error) {
 		_ = a.Guide.ReplaceGuideChannels(ctx, id, source.ConfigGeneration, a.Document.Channels)
 		mappable, _ := a.Guide.Mappable(ctx)
-		_ = a.Guide.SetMappings(ctx, livetv.MatchGuide(id, mappable, a.Document.Channels))
+		_ = a.Guide.SetMappings(ctx, livetv.MatchGuide(id, source.MarkForeign(mappable), a.Document.Channels))
 		stats := livetv.GuideStats{Channels: len(a.Document.Channels), Programs: len(a.Document.Programs)}
 		_ = a.Guide.RecordGuideRefresh(ctx, id, livetv.SourceOK, "", stats)
 		return livetv.JobOutcome{Publish: &livetv.PublishResult{Channels: stats.Channels, Programs: stats.Programs}}, nil

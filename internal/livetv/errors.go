@@ -113,6 +113,13 @@ var (
 	// ErrDeviceInUse is a tuner source for a device another source already
 	// names. The API answers 409 conflict.
 	ErrDeviceInUse = errors.New("livetv: another source is this tuner device")
+	// ErrTunerGuideInUse is a guide source for a tuner whose own guide another
+	// guide source already reads. The API answers 409 conflict.
+	ErrTunerGuideInUse = errors.New("livetv: another guide source reads this tuner's guide")
+	// ErrGuideNotDue is a refresh the server asked for by itself of a tuner
+	// guide it may not read yet, or that another refresh is reading. It is no
+	// failure: nothing was read or recorded.
+	ErrGuideNotDue = errors.New("livetv: the tuner guide is not to be read yet")
 	// ErrInstallationChanged is a session request from an installation other
 	// than the one the login session belongs to.
 	ErrInstallationChanged = errors.New("livetv: installation changed")

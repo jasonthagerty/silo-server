@@ -8,6 +8,7 @@ import (
 	"github.com/Silo-Server/silo-server/internal/api/handlers"
 	"github.com/Silo-Server/silo-server/internal/livetv"
 	"github.com/Silo-Server/silo-server/internal/livetv/epg"
+	"github.com/Silo-Server/silo-server/internal/livetv/ingest"
 	"github.com/Silo-Server/silo-server/internal/taskmanager"
 )
 
@@ -33,8 +34,22 @@ func buildLiveTVGuide(deps Dependencies, core *liveTV) error {
 	publisher.Cipher = deps.SecretCipher
 	publisher.Changed = func(ctx context.Context, channelIDs []string) { core.Events.ScheduleChanged(ctx, channelIDs) }
 	publisher.SourcesChanged = func(ctx context.Context, sourceIDs []string) { core.Events.SourceSchedulesChanged(ctx, sourceIDs...) }
+	tuner := ingest.NewTuner()
+	// The key of a tuner's own guide, asked of the tuner at each refresh. A
+	// tuner that is turned off is asked too: the guide is then read only
+	// when an administrator says so (livetv.GuideSource.TunerIdle).
+	tunerAuth := func(ctx context.Context, tunerSourceID string) (livetv.Secret, error) {
+		if core.Sources == nil {
+			return livetv.Secret{}, livetv.ErrNotAvailable
+		}
+		config, _, err := core.Sources.Config(ctx, tunerSourceID)
+		if err != nil {
+			return livetv.Secret{}, err
+		}
+		return tuner.DeviceAuth(ctx, config)
+	}
 	refresher := &epg.Refresher{Store: store, Publisher: publisher, Parser: &epg.Parser{},
-		Reader: &epg.Opener{ImportDir: os.Getenv(livetv.ImportDirEnv)}, Logger: slog.Default()}
+		Reader: &epg.Opener{ImportDir: os.Getenv(livetv.ImportDirEnv), TunerAuth: tunerAuth}, Logger: slog.Default()}
 	admin := &handlers.TVLiveGuide{Store: store, Refresher: refresher, Jobs: core.Jobs, Events: core.Events, Logger: slog.Default(),
 		Requests: core.GuideRequests}
 	core.GuideStore, core.GuidePublisher, core.GuideAdmin = store, publisher, admin

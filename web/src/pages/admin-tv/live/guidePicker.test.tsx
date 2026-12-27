@@ -123,6 +123,20 @@ describe("a channel's guide cell", () => {
     );
   });
 
+  it("does not promise listings in minutes from a tuner's own guide", async () => {
+    serveGuide({ [GUIDE_SOURCES]: () => page([guideSource({ tuner_source_id: "s1" })]) });
+    open("/admin/live/sources/s1");
+
+    const picker = await openPicker("Alpha Sports HD");
+    expect(within(picker).getByText(/after its next scheduled refresh/)).toBeVisible();
+    fireEvent.click(await within(picker).findByRole("button", { name: /Alpha Sports 2/ }));
+    await waitFor(() =>
+      expect(toast.success).toHaveBeenCalledWith(
+        "Alpha Sports HD mapped to Alpha Sports 2. Listings appear after the next scheduled guide refresh, or sooner if you refresh the guide.",
+      ),
+    );
+  });
+
   it("searches the guides and maps what it finds in one click", async () => {
     serveGuide({
       [SUGGESTIONS]: suggestions([]),
@@ -307,7 +321,7 @@ describe("a channel's guide cell", () => {
     const sources = [guideSource(), guideSource({ id: "g2", etag: '"g2"', name: "Second guide" })];
     const picker = (list: typeof sources) => (
       <QueryClientProvider client={client}>
-        <GuidePicker channel={channel(2)} guideSources={list} onPicked={() => {}}>
+        <GuidePicker channel={channel(2)} source="s1" guideSources={list} onPicked={() => {}}>
           Channel 2
         </GuidePicker>
       </QueryClientProvider>

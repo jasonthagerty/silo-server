@@ -3,6 +3,7 @@ package handlers
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -36,6 +37,11 @@ func (c *countingGuideRefresher) Refresh(ctx context.Context, id string, force b
 		c.forced.Add(1)
 	}
 	return c.inner.Refresh(ctx, id, force)
+}
+
+func (c *countingGuideRefresher) RefreshByItself(ctx context.Context, id string) (livetv.PublishResult, error) {
+	c.runs.Add(1)
+	return c.inner.RefreshByItself(ctx, id)
 }
 
 // recordingJobs is the job runner, keeping the id of every job started so
@@ -350,6 +356,82 @@ func TestAutomaticMatchesAChannelAtOnceDB(t *testing.T) {
 	}
 }
 
+// guideAhead counts the guide programs of a channel that start after now.
+func (f *guideRequestFixture) guideAhead(channelID string) int {
+	f.t.Helper()
+	return f.count(`SELECT count(*) FROM tv_epg_programs WHERE channel_id = $1 AND origin = 'xmltv' AND start_at > now()`, channelID)
+}
+
+// TestAPlaceholderChangeKeepsAnAutomaticMatchDB sends automatic for a channel
+// that is matched automatically, as a change of its placeholder does: the
+// match, its programs and the misses counted stay, and no guide is read.
+func TestAPlaceholderChangeKeepsAnAutomaticMatchDB(t *testing.T) {
+	f := newGuideRequestFixture(t)
+	channel := f.channel("Guide one")
+	if _, err := f.guide.RefreshGuideSource(t.Context(), f.source.ID); err != nil {
+		t.Fatal(err)
+	}
+	f.settle()
+	f.exec(`INSERT INTO tv_channel_guide_misses (channel_id, epg_source_id, misses, since) VALUES ($1, $2, 1, now())`, channel, f.source.ID)
+	ahead, runs := f.guideAhead(channel), f.refreshes.runs.Load()
+	revision := int64(f.count(`SELECT revision FROM tv_channels WHERE id = $1`, channel))
+	got, err := f.guide.SetChannelGuide(t.Context(), channel, revision, livetv.GuideMapping{Match: livetv.GuideMatchNone, Placeholder: 0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.settle()
+	if want := (livetv.GuideMapping{GuideSourceID: f.source.ID, ChannelKey: "one.example", Match: livetv.GuideMatchName}); got.Guide != want || got.Revision == revision {
+		t.Errorf("mapping %+v at revision %d; want %+v at a later one than %d", got.Guide, got.Revision, want, revision)
+	}
+	if n := f.guideAhead(channel); ahead == 0 || n != ahead {
+		t.Errorf("%d programs ahead of %d left", n, ahead)
+	}
+	if n := f.count(`SELECT count(*) FROM tv_channel_guide_misses WHERE channel_id = $1`, channel); n != 1 {
+		t.Error("the misses counted are forgotten")
+	}
+	if now := f.refreshes.runs.Load(); now != runs {
+		t.Errorf("%d guide refreshes; want none", now-runs)
+	}
+}
+
+// TestBackToAutomaticKeepsTheSameGuideChannelDB sets channels mapped by hand
+// back to automatic: one that is matched to the guide channel it had keeps its
+// programs, and one that is matched to another, or to none, loses them.
+func TestBackToAutomaticKeepsTheSameGuideChannelDB(t *testing.T) {
+	f := newGuideRequestFixture(t)
+	for _, test := range []struct {
+		name, had string
+		match     livetv.GuideMatch
+		keeps     bool
+	}{
+		{"Guide one", "one.example", livetv.GuideMatchName, true},
+		{"Guide two", "one.example", livetv.GuideMatchName, false},
+		{"Nowhere", "one.example", livetv.GuideMatchNone, false},
+	} {
+		channel := f.channel(test.name)
+		f.exec(`UPDATE tv_channels SET guide_match = 'override', guide_source_id = $2, guide_channel_key = $3 WHERE id = $1`, channel, f.source.ID, test.had)
+		if _, err := f.guide.RefreshGuideSource(t.Context(), f.source.ID); err != nil {
+			t.Fatal(err)
+		}
+		f.settle()
+		// None is read for the change, so what is there is what it left.
+		f.guide.Requests = nil
+		ahead := f.guideAhead(channel)
+		revision := int64(f.count(`SELECT revision FROM tv_channels WHERE id = $1`, channel))
+		got, err := f.guide.SetChannelGuide(t.Context(), channel, revision, livetv.GuideMapping{Match: livetv.GuideMatchNone, Placeholder: -1})
+		if err != nil || got.Guide.Match != test.match {
+			t.Fatalf("%s: %+v, %v; want %s", test.name, got.Guide, err, test.match)
+		}
+		want := 0
+		if test.keeps {
+			want = ahead
+		}
+		if n := f.guideAhead(channel); ahead == 0 || n != want {
+			t.Errorf("%s: %d of %d programs ahead left; want %d", test.name, n, ahead, want)
+		}
+	}
+}
+
 // Whether a channel shows time without a listing is part of the lineup every
 // server keeps in memory: a change of it lets that lineup go everywhere, and
 // a mapping that leaves it alone does not.
@@ -372,4 +454,60 @@ func TestShowingTimeWithoutAListingDropsCachedLineupsDB(t *testing.T) {
 			t.Errorf("step %d, placeholder %v: drops %v; want the lineups dropped %t", i, step.placeholder, drops, step.all)
 		}
 	}
+}
+
+// TestANewTunerGuideIsReadAtOnceDB pins that the server reads a tuner guide
+// that is on as soon as it was added and its tuner has channels, so that no
+// page has to ask; and that an administrator's refresh is a job of its own
+// beside the server's, which may end without reading anything.
+func TestANewTunerGuideIsReadAtOnceDB(t *testing.T) {
+	f := newGuideRequestFixture(t)
+	ctx := context.Background()
+	add := func(name string, channels int) livetv.GuideSource {
+		t.Helper()
+		tuner := f.prefix + name
+		f.exec(`INSERT INTO tv_sources (id, kind, name, enabled) VALUES ($1, 'tuner', $1, true)`, tuner)
+		for range channels {
+			f.exec(`INSERT INTO tv_channels (id, source_id, source_channel_id, name) VALUES ($1, $1, $1, 'One')`, tuner)
+		}
+		guide, err := f.guide.CreateGuideSource(ctx, livetv.GuideSourceEdit{Name: &tuner, Enabled: new(true),
+			Config: &livetv.GuideSourceConfig{TunerSourceID: tuner}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			_, _ = f.pool.Exec(context.Background(), `DELETE FROM tv_epg_sources WHERE id = $1`, guide.ID)
+			_, _ = f.pool.Exec(context.Background(), `DELETE FROM tv_sources WHERE id = $1`, tuner)
+		})
+		f.settle()
+		return guide
+	}
+	// No tuner answers here, so a read is one that failed.
+	tried := func(guide livetv.GuideSource) bool {
+		t.Helper()
+		now, err := f.guide.Store.GetGuideSource(ctx, guide.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return now.LastRefreshAt != nil
+	}
+	if !tried(add("tuner", 1)) {
+		t.Error("a tuner guide just added is not read")
+	}
+	early := add("new tuner", 0)
+	if tried(early) {
+		t.Error("the guide of a tuner without channels is read, so it would match none")
+	}
+	f.exec(`INSERT INTO tv_channels (id, source_id, source_channel_id, name) VALUES ($1, $1, $1, 'One')`, f.prefix+"new tuner")
+
+	// Another refresh has the turn, so both wait.
+	f.guide.refreshWork("", nil)
+	f.guide.turn <- struct{}{}
+	own, err := f.guide.RefreshGuideSourceByItself(ctx, early.ID)
+	asked, err2 := f.guide.RefreshGuideSource(ctx, early.ID)
+	<-f.guide.turn
+	if err := errors.Join(err, err2); err != nil || own.ID == asked.ID {
+		t.Errorf("an administrator's refresh is job %s, the server's %s, %v; want two", asked.ID, own.ID, err)
+	}
+	f.settle()
 }

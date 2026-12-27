@@ -82,6 +82,16 @@ func (r *Refresher) Refresh(ctx context.Context, guideSourceID string, force boo
 	return report.Published, err
 }
 
+// RefreshByItself is livetv.GuideRefresher.RefreshByItself.
+func (r *Refresher) RefreshByItself(ctx context.Context, guideSourceID string) (livetv.PublishResult, error) {
+	report, err := r.refresh(ctx, guideSourceID, asked{byItself: true})
+	return report.Published, err
+}
+
+// asked is how a refresh was asked for: past the shrink gate, or by the
+// server itself.
+type asked struct{ force, byItself bool }
+
 // RefreshReport is Refresh that also answers its counts. A failure to read
 // the document is a *livetv.RefreshError with its code, and so is one to
 // store what it said (livetv.FailureStoreFailed). A refresh that
@@ -91,9 +101,13 @@ func (r *Refresher) Refresh(ctx context.Context, guideSourceID string, force boo
 // (livetv.ShouldHoldGuide). One whose lineup changed while it read
 // (errLineupMoved) is read again once too.
 func (r *Refresher) RefreshReport(ctx context.Context, guideSourceID string, force bool) (Report, error) {
-	report, err := r.refreshOnce(ctx, guideSourceID, force, false)
+	return r.refresh(ctx, guideSourceID, asked{force: force})
+}
+
+func (r *Refresher) refresh(ctx context.Context, guideSourceID string, how asked) (Report, error) {
+	report, err := r.refreshOnce(ctx, guideSourceID, how, false)
 	if errors.Is(err, livetv.ErrStale) {
-		report, err = r.refreshOnce(ctx, guideSourceID, force, true)
+		report, err = r.refreshOnce(ctx, guideSourceID, how, true)
 	}
 	return report, err
 }
@@ -104,13 +118,22 @@ var errLineupMoved = fmt.Errorf("%w: the lineup changed while the guide was read
 
 // refreshOnce is one read of the source; again says it is the second, which
 // publishes what it has.
-func (r *Refresher) refreshOnce(ctx context.Context, guideSourceID string, force, again bool) (Report, error) {
+//
+// One the server asked for by itself decides here whether it may read a tuner
+// guide (livetv.GuideSource.ReadableByItself). If another refresh stores its
+// time first (Store.moveTunerRead), the second read decides again, and an
+// administrator's reads the guide then.
+func (r *Refresher) refreshOnce(ctx context.Context, guideSourceID string, how asked, again bool) (Report, error) {
 	var report Report
 	source, err := r.Store.GetGuideSource(ctx, guideSourceID)
 	if err != nil {
 		return report, err
 	}
 	config, generation, err := r.Store.Config(ctx, guideSourceID)
+	if tuner := config.TunerSourceID; tuner != "" && how.byItself &&
+		(source.TunerSourceID != tuner || !source.ReadableByItself(r.now())) {
+		return report, livetv.ErrGuideNotDue
+	}
 	if err != nil {
 		// If even the config could not be read, the only generation we
 		// can safely mark failed is the one we just saw.
@@ -119,7 +142,7 @@ func (r *Refresher) refreshOnce(ctx context.Context, guideSourceID string, force
 			err = &livetv.RefreshError{Code: livetv.FailureFileNotFound}
 		}
 	} else {
-		report, err = r.refreshConfig(ctx, source, generation, config, force, again)
+		report, err = r.refreshConfig(ctx, source, generation, config, how.force, again)
 	}
 	if _, held := errors.AsType[*livetv.HeldError](err); held || err == nil || errors.Is(err, livetv.ErrNotFound) || errors.Is(err, livetv.ErrStale) {
 		return report, err
@@ -168,16 +191,54 @@ func (r *Refresher) refreshConfig(ctx context.Context, source livetv.GuideSource
 	if r.stuck(guideSourceID) {
 		return fail(&livetv.RefreshError{Code: livetv.FailureUnreachable})
 	}
+	none := false // no document came
+	if config.TunerSourceID != "" {
+		// Stored before the download, so that a server lost while it reads, or
+		// that cannot store what came of it, does not have it read again at once.
+		before, now := source.TunerReadAt, r.now()
+		if err := r.Store.moveTunerRead(ctx, guideSourceID, generation, before, &now); err != nil {
+			return report, err
+		}
+		defer func() {
+			if !none {
+				return
+			}
+			late, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+			defer cancel()
+			if err := r.Store.moveTunerRead(late, guideSourceID, generation, &now, before); err != nil && !errors.Is(err, livetv.ErrStale) {
+				r.logger().WarnContext(ctx, "a tuner guide that gave no document counts as read; its next refresh waits as if it had",
+					"component", "tv", "guide_source_id", guideSourceID, "error", err)
+			}
+		}()
+	}
 	opened, err := r.Reader.Open(ctx, config)
 	if err != nil {
+		none = true
 		return fail(err)
 	}
 	body := &trackedBody{ReadCloser: opened}
 	r.bodies.Store(guideSourceID, body)
 	now := r.now()
-	collect := newCollector(guideSourceID, mappable, now)
+	source.TunerSourceID = config.TunerSourceID
+	collect := newCollector(source, mappable, now)
 	started := time.Now()
-	report.Stats, report.Skips, err = r.Parser.ParseCounted(ctx, body, collect)
+	if config.TunerSourceID == "" {
+		report.Stats, report.Skips, err = r.Parser.ParseCounted(ctx, body, collect)
+	} else {
+		// It is not read again for a lineup that moved meanwhile: that would
+		// be a second download.
+		again = true
+		numbers := newTunerNumbers(collect)
+		parser := &Parser{Limits: tunerGuideLimits}
+		if report.Stats, report.Skips, err = parser.ParseCounted(ctx, body, numbers); err == nil {
+			report.Stats.Channels, err = numbers.finish()
+		} else {
+			// One cut off partway did not come. One past a bound, or that is no
+			// guide, did.
+			code := FailureCode(err)
+			none = code != livetv.FailureTooLarge && code != livetv.FailureUnsupportedFormat
+		}
+	}
 	report.ParseTime = time.Since(started)
 	_ = body.Close()
 	if err != nil {
@@ -197,7 +258,7 @@ func (r *Refresher) refreshConfig(ctx context.Context, source livetv.GuideSource
 		return report, err
 	}
 	var covered coverage
-	report.Published, covered, err = r.Publisher.publish(ctx, guideSourceID, generation, collect.drain, func(m mappedChannel) bool {
+	report.Published, covered, err = r.Publisher.publish(ctx, guideSourceID, config.TunerSourceID, generation, collect.drain, func(m mappedChannel) bool {
 		_, left := collect.leftOut[m.key]
 		return left || kept[m.id]
 	})
@@ -242,7 +303,7 @@ func (r *Refresher) match(ctx context.Context, source livetv.GuideSource, genera
 	for i := range mappable {
 		mappable[i].LastMiss = mappable[i].LastMiss || replaced
 	}
-	mappings := livetv.MatchGuide(source.ID, mappable, collect.matchChannels(before))
+	mappings := livetv.MatchGuide(source.ID, source.MarkForeign(mappable), collect.matchChannels(before))
 	if !again && slices.ContainsFunc(mappable, func(c livetv.MappableChannel) bool {
 		m := mappings[c.ID]
 		_, left := collect.leftOut[m.ChannelKey]
@@ -329,7 +390,8 @@ func (r *Refresher) logger() *slog.Logger {
 // channel of the document, and a document may list a channel anywhere, its
 // programs right after it included; so the collector cannot know the
 // mappings while it reads. It keeps, instead, every program of a guide
-// channel some lineup channel that is turned on could map to by any rule
+// channel some lineup channel that programs are stored for
+// (livetv.GuideSource.Stores) could map to by any rule
 // (the publication writes no other): one whose key is such a channel's
 // guide id (exactly or without case) or an override's
 // key, one with a display name that is a lineup channel's name, and one no
@@ -365,20 +427,20 @@ type collector struct {
 	kept, unmapped, outOfWindow int
 }
 
-func newCollector(source string, mappable []livetv.MappableChannel, now time.Time) *collector {
+func newCollector(source livetv.GuideSource, mappable []livetv.MappableChannel, now time.Time) *collector {
 	c := &collector{now: now, from: now.Add(-livetv.GuidePast), to: now.Add(livetv.GuideFuture), index: map[string]int{}, ids: map[string]bool{}, folded: map[string]bool{},
 		names: map[string]bool{}, overrides: map[string]bool{}, decided: map[string]bool{}, leftOut: map[string][]string{},
 		programmed: map[string]bool{}, ahead: map[string]bool{},
 		programs: map[string][]livetv.GuideProgram{}}
-	for _, m := range mappable {
-		if !m.Enabled {
+	for _, m := range source.MarkForeign(mappable) {
+		if !source.Stores(m) {
 			// Matched all the same; nothing of it is published.
 			continue
 		}
-		if current := m.Current; current.Match == livetv.GuideMatchOverride && current.GuideSourceID == source {
+		if current := m.Current; current.Match == livetv.GuideMatchOverride && current.GuideSourceID == source.ID {
 			c.overrides[current.ChannelKey] = true
 		}
-		byID, byName := m.OpenTo(source)
+		byID, byName := m.OpenTo(source.ID)
 		// Bounded as MatchGuide bounds it, since a guide channel's key is
 		// bounded: a long id matches by id, by the digest both became.
 		if id := livetv.BoundKey(strings.TrimSpace(m.GuideID)); byID && id != "" {

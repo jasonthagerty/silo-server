@@ -130,10 +130,14 @@ func (c *GuideNamesCache) Suggest(ctx context.Context, channel MappableChannel, 
 	var out GuideSuggestions
 	var guides []*GuideNames
 	var using []*guideNamesEntry
+	var notByID []string
 	defer func() { c.release(using) }()
 	for _, source := range sources {
 		if !source.Enabled || source.ChannelsGeneration == 0 {
 			continue
+		}
+		if !source.Serves(channel.SourceID) {
+			notByID = append(notByID, source.ID)
 		}
 		entry, err := c.names(ctx, source, read)
 		switch {
@@ -163,7 +167,7 @@ func (c *GuideNamesCache) Suggest(ctx context.Context, channel MappableChannel, 
 	if channel.Current.Match == GuideMatchSharedID {
 		sharedIn = channel.Current.GuideSourceID
 	}
-	out.Items = SuggestGuideChannels(SuggestionFor{Name: channel.Name, GuideID: channel.GuideID, SharedIn: sharedIn}, limit, guides...)
+	out.Items = SuggestGuideChannels(SuggestionFor{Name: channel.Name, GuideID: channel.GuideID, SharedIn: sharedIn, NotByID: notByID}, limit, guides...)
 	return out, nil
 }
 

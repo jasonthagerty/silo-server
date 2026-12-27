@@ -43,11 +43,15 @@ func guideSourceAuditValues(source *GuideSource) map[string]any {
 	if source == nil {
 		return nil
 	}
-	return map[string]any{
+	values := map[string]any{
 		"name": source.Name, "enabled": source.Enabled,
 		"refresh_interval_seconds": int(source.RefreshInterval.Seconds()),
 		AuditFieldAddress:          source.ConfigGeneration,
 	}
+	if source.TunerSourceID != "" {
+		values[fieldTunerSourceID] = source.TunerSourceID
+	}
+	return values
 }
 
 // RecordSource writes the audit row of a source an administrator created

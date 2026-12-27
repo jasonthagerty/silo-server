@@ -84,28 +84,21 @@ func (s *Store) listedKeys(ctx context.Context, id string) (map[string]bool, err
 }
 
 // Due lists the enabled guide sources with an address whose next refresh
-// has come at now: livetv.NextRefresh, or the early one its last publication
-// asked for.
+// has come at now: livetv.GuideSource.NextRefresh, or the early one its last
+// publication asked for. The guide of a tuner that is idle is never due.
 func (s *Store) Due(ctx context.Context, now time.Time) ([]string, error) {
-	rows, err := s.pool.Query(ctx, `
-		SELECT id, status, last_refresh_at, consecutive_failures, refresh_interval_seconds, early_refresh_at FROM tv_epg_sources
-		WHERE enabled AND config_ciphertext <> '' ORDER BY id`)
+	sources, err := s.ListGuideSources(ctx)
 	if err != nil {
-		return nil, storeError(err)
-	}
-	type scheduled struct {
-		livetv.RefreshState
-		Early *time.Time
-	}
-	sources, err := pgx.CollectRows(rows, pgx.RowToStructByPos[scheduled])
-	if err != nil {
-		return nil, storeError(err)
+		return nil, err
 	}
 	var due []string
 	for _, source := range sources {
-		at, ok := source.Next()
-		if source.Status == livetv.SourceOK && source.Early != nil && source.Early.Before(at) {
-			at = *source.Early
+		if !source.Enabled || !source.ConfigPresent || source.TunerIdle {
+			continue
+		}
+		at, ok := source.NextRefresh()
+		if early := source.EarlyRefreshAt; source.Status == livetv.SourceOK && early != nil && early.Before(at) {
+			at = *early
 		}
 		if ok && !at.After(now) {
 			due = append(due, source.ID)

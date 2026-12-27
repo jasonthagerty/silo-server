@@ -11,7 +11,8 @@ import (
 
 // GuideRequestFloor is the least time between two refreshes of one guide
 // source that the server asked for by itself. An administrator's own
-// refresh is not held to it.
+// refresh is not held to it. A tuner guide is asked for until it was read
+// (GuideRequests.Request).
 const GuideRequestFloor = 5 * time.Minute
 
 // GuideRequests asks for a guide source to be refreshed soon, because
@@ -77,9 +78,15 @@ func (g *GuideRequests) now() time.Time {
 
 // Request queues a refresh of one guide source, unless one was requested
 // within GuideRequestFloor. It reports whether it queued one. A guide
-// source that is turned off, or does not exist, is not refreshed. A request
-// that finds a refresh of the source already running is not folded into
-// it: one more refresh runs once it is over.
+// source that is turned off, or does not exist, is not refreshed. Nor is a
+// tuner guide that was read (GuideSource.TunerReadAt), which stored its
+// tuner's channels on or off (GuideSource.Stores), or one that may not be read
+// yet (GuideSource.ReadableByItself), as after a first read that was lost: that
+// request is not kept, and the change waits for the schedule. The times are the
+// stored ones, so it holds after a restart and on every server, and they are
+// read again when the refresh gets its turn. A request that finds a refresh of
+// the source already running is not folded into it: one more refresh runs once
+// it is over.
 func (g *GuideRequests) Request(ctx context.Context, guideSourceID string) (bool, error) {
 	if g == nil || g.Admin == nil || guideSourceID == "" {
 		return false, nil
@@ -93,6 +100,9 @@ func (g *GuideRequests) Request(ctx context.Context, guideSourceID string) (bool
 		return false, ignoreNotFound(err)
 	}
 	now := g.now()
+	if source.TunerReadAt != nil && !source.firstReadLost() || !source.ReadableByItself(now) {
+		return false, nil
+	}
 	g.mu.Lock()
 	if at, asked := g.last[guideSourceID]; asked && now.Sub(at) < GuideRequestFloor {
 		g.keepLocked(guideSourceID, GuideRequestFloor-now.Sub(at))
@@ -104,7 +114,7 @@ func (g *GuideRequests) Request(ctx context.Context, guideSourceID string) (bool
 	}
 	g.last[guideSourceID] = now
 	g.mu.Unlock()
-	job, err := admin.RefreshGuideSource(ctx, guideSourceID)
+	job, err := admin.RefreshGuideSourceByItself(ctx, guideSourceID)
 	if err != nil {
 		// Not asked after all: the next request may try again.
 		g.mu.Lock()
@@ -249,7 +259,9 @@ func (g *GuideRequests) settled() {
 
 // RequestAll is Request for every guide source that is turned on. It
 // reports how many refreshes it queued, and the first error it met.
-func (g *GuideRequests) RequestAll(ctx context.Context) (int, error) {
+// liveSourceID is the source of the channels it is asked for: a tuner's own
+// guide is asked for those of its tuner alone (GuideSource.Serves).
+func (g *GuideRequests) RequestAll(ctx context.Context, liveSourceID string) (int, error) {
 	if g == nil || g.Admin == nil {
 		return 0, nil
 	}
@@ -264,6 +276,9 @@ func (g *GuideRequests) RequestAll(ctx context.Context) (int, error) {
 	queued := 0
 	var first error
 	for _, source := range sources {
+		if !source.Serves(liveSourceID) {
+			continue
+		}
 		ok, err := g.Request(ctx, source.ID)
 		if ok {
 			queued++

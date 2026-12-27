@@ -70,6 +70,10 @@ var interruptedWork = []struct{ table, sql string }{
 			failing_since = NULL, consecutive_failures = 0, early_refresh_at = NULL, listings_until = NULL, early_idle_at = NULL,
 			held_channels = 0, held_programs = 0, held_since = NULL, channel_count = 0, program_count = 0
 		WHERE published_generation > 0 AND $1 <> ''`},
+	// A tuner's own guide may be read at once too, one that never published
+	// included. It is a statement of its own, as a backup from before the
+	// column is to have the one above.
+	{"tv_epg_sources", `UPDATE tv_epg_sources SET tuner_read_at = NULL WHERE tuner_read_at IS NOT NULL AND $1 <> ''`},
 	// Live sources' removal counts: time between the backup and the restore
 	// was never refreshed, so each source's clock stops, and the first
 	// refresh after the restore starts it again and removes nothing; each

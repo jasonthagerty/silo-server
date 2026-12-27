@@ -555,7 +555,8 @@ func adminTVGuideAddressEdits(t *testing.T, send adminTVSend, admin *livetvfake.
 	// Headers and the private-address switch are part of the address: sent
 	// without one they are refused, not stored beside the old address and
 	// not allowed to blank it. Two addresses are refused too.
-	for _, body := range []string{`{"headers":{"X-Key":"k"}}`, `{"allow_private":true}`, `{"url":"` + liveTestAddress + `","file":"guide.xml"}`} {
+	for _, body := range []string{`{"headers":{"X-Key":"k"}}`, `{"allow_private":true}`, `{"url":"` + liveTestAddress + `","file":"guide.xml"}`,
+		`{"tuner_source_id":"t-1","file":"guide.xml"}`, `{"tuner_source_id":"t-1","allow_private":true}`} {
 		requireProblem(t, send(http.MethodPatch, path, body, with(actingRequestAdmin, "If-Match", etag)), TypeValidationFailed)
 	}
 	if stored, generation, _ := admin.Guide.Config(t.Context(), id); generation != 1 || stored.Location.URL.Reveal() != liveTestAddress {
@@ -565,6 +566,13 @@ func adminTVGuideAddressEdits(t *testing.T, send adminTVSend, admin *livetvfake.
 	if stored, generation, _ := admin.Guide.Config(t.Context(), id); rec.Code != http.StatusOK || generation != 2 || stored.Location.File != "guide/guide.xml" || !stored.Location.URL.IsZero() {
 		t.Errorf("an edit that names a new address = %d, generation %d", rec.Code, generation)
 	}
+	var own AdminTVGuideSource
+	rec = send(http.MethodPatch, path, `{"tuner_source_id":"t-1"}`, with(actingRequestAdmin, "If-Match", rec.Header().Get("ETag")))
+	decodeBody(t, rec.Body, &own)
+	if stored, _, _ := admin.Guide.Config(t.Context(), id); rec.Code != http.StatusOK || own.TunerSourceID != "t-1" || own.AddressFile != "" || stored.TunerSourceID != "t-1" {
+		t.Errorf("an edit that names a tuner = %d %+v", rec.Code, own)
+	}
+	send(http.MethodPatch, path, `{"file":"guide/guide.xml"}`, with(actingRequestAdmin, "If-Match", own.ETag))
 }
 
 // adminTVGuideChannelPages pins the paged, searched list of a guide

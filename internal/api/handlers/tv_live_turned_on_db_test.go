@@ -24,7 +24,7 @@ type refreshProbe struct {
 	sources []string
 }
 
-func (r *refreshProbe) RefreshGuideSource(_ context.Context, id string) (livetv.Job, error) {
+func (r *refreshProbe) RefreshGuideSourceByItself(_ context.Context, id string) (livetv.Job, error) {
 	r.sources = append(r.sources, id)
 	return livetv.Job{ID: "job", State: livetv.JobQueued}, nil
 }
@@ -358,7 +358,7 @@ func TestAChannelSetBackToAutomaticIsMatchedInEachGuideDB(t *testing.T) {
 		t.Fatal(err)
 	}
 	matched, err := (&TVLiveGuide{Store: store}).matchNow(ctx, channel)
-	if err != nil || matched == nil || matched.Guide.GuideSourceID != alone || matched.Guide.ChannelKey != "b-0" {
+	if err != nil || matched.GuideSourceID != alone || matched.ChannelKey != "b-0" {
 		t.Fatalf("matched = %+v, %v; want the one channel of its name in the second guide", matched, err)
 	}
 }

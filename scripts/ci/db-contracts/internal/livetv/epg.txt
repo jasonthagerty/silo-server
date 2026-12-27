@@ -6,19 +6,26 @@
 # take the live rows; the admin guide routes through the complete listener.
 ./internal/livetv/epg TestAChannelTurnedOffIsNotClearedEachRefreshDB
 ./internal/livetv/epg TestAFailedPublicationLeavesNoHoleDB
+./internal/livetv/epg TestAFailedRefreshForgetsNoTunerDocumentDB
 ./internal/livetv/epg TestAFailedRefreshKeepsTheGuideDB
 ./internal/livetv/epg TestAHandMappingIntoAGuideSourceThatIsOffIsRefusedDB
 ./internal/livetv/epg TestALargePublicationIsToldAsItsSourceDB
 ./internal/livetv/epg TestAMissingGuideIDIsNotANamesakesDB
+./internal/livetv/epg TestANewAddressClearsATunerGuidesOffChannelsDB
 ./internal/livetv/epg TestARefreshEndedByShutdownRecordsNothingDB
 ./internal/livetv/epg TestARefreshKeepsAMappingAnotherSourceMadeDB
 ./internal/livetv/epg TestARefreshKeepsWhatSuggestionsReadDB
 ./internal/livetv/epg TestARefreshReadsAgainAfterANewAddressDB
 ./internal/livetv/epg TestARefreshThatCannotPublishIsRecordedDB
+./internal/livetv/epg TestARefreshWithNoTunerDocumentKeepsAnothersDB
 ./internal/livetv/epg TestAReplacedGuideKeepsNothingOfTheOldDB
 ./internal/livetv/epg TestASecondGuideTakesAChannelTheFirstOnlyKeepsDB
 ./internal/livetv/epg TestASecondGuidesNamesakeTakesNothingDB
 ./internal/livetv/epg TestAStuckReadHoldsItsSourcesNextRefreshDB
+./internal/livetv/epg TestATunerGuideFillsChannelsThatAreOffDB
+./internal/livetv/epg TestATunerGuideIsClaimedBeforeItsDownloadDB
+./internal/livetv/epg TestATunerGuideIsReadOnceByItselfDB
+./internal/livetv/epg TestATunerGuideMatchesItsOwnTunerDB
 ./internal/livetv/epg TestAdministratorsMappingDB
 ./internal/livetv/epg TestAnOlderPublicationDoesNotOverwriteANewerOneDB
 ./internal/livetv/epg TestAnUnchangedGuideIsReadEarlyOnceDB

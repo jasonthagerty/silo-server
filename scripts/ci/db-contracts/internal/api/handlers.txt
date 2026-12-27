@@ -126,6 +126,9 @@
 # take the live rows; the admin guide routes through the complete listener.
 ./internal/api/handlers TestAFailedGuideSourceIsTriedAgainSoonDB
 ./internal/api/handlers TestAHandMappingRefreshesItsGuideSourceDB
+./internal/api/handlers TestANewTunerGuideIsReadAtOnceDB
+./internal/api/handlers TestAPlaceholderChangeKeepsAnAutomaticMatchDB
+./internal/api/handlers TestBackToAutomaticKeepsTheSameGuideChannelDB
 ./internal/api/handlers TestChannelsTurnedOnAskForTheirGuideDB
 ./internal/api/handlers TestChannelsTurnedOnAskOnlyGuidesThatCouldCarryThemDB
 ./internal/api/handlers TestDeletingABigGuideSourceIsOneCueDB

@@ -315,6 +315,7 @@ export function LiveChannelEditor({ initial }: { initial: Guarded<AdminTvChannel
             {station && (
               <GuidePicker
                 channel={station}
+                source={live.source.id}
                 guideSources={guides.data ?? []}
                 disabled={saving || dirty || conflict}
                 onPicked={() => {
