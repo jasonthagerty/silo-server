@@ -321,7 +321,8 @@ func TestATunerGuideIsCheckedAsItIsRefreshed(t *testing.T) {
 	}
 
 	document = good
-	other := []livetv.LineupChannel{{Key: "9.1"}}
+	unlisted := []livetv.LineupChannel{{Key: "9.1"}}
+	rescanned := append(slices.Clone(lineup), livetv.LineupChannel{Key: "11.1"})
 	for i, step := range []struct {
 		key       string
 		age       time.Duration
@@ -330,9 +331,11 @@ func TestATunerGuideIsCheckedAsItIsRefreshed(t *testing.T) {
 		downloads int32
 	}{
 		{"secret of tuner-1", 0, lineup, 2, 3},
-		{"secret of tuner-1", 0, other, 0, 3},
+		{"secret of tuner-1", 0, unlisted, 0, 3},
 		{"tuner-1's next key", 0, lineup, 2, 4},
 		{"secret of tuner-1", livetv.MinTunerGuideRefresh, lineup, 2, 5},
+		{"secret of tuner-1", 0, rescanned, 2, 6},
+		{"secret of tuner-1", 0, rescanned, 2, 6},
 	} {
 		for _, guide := range opener.kept {
 			guide.at = guide.at.Add(-step.age)

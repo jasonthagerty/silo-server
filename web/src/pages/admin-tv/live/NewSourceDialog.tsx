@@ -258,10 +258,13 @@ export function NewSourceDialog({
         const result = await testAdminTvSourceDraft(body);
         setTested(result);
         if (result.ok && body.tuner) {
-          // It answers now; it may not have when it was asked for its guide.
-          if (guideOf)
-            void queries.prefetchQuery(tunerGuideCheck(guideOf.key, { tuner: guideOf.tuner }));
-          else checkGuide(body.tuner);
+          // It answers now; it may not have when it was asked for its guide. With
+          // another number of channels it was scanned since.
+          if (guideOf) {
+            const check = tunerGuideCheck(guideOf.key, { tuner: guideOf.tuner });
+            const scanned = result.channel_count !== guideFound?.channel_count;
+            void queries.prefetchQuery(scanned ? { ...check, staleTime: 0 } : check);
+          } else checkGuide(body.tuner);
         }
       } catch (err) {
         fail(err);

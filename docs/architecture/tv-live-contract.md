@@ -717,9 +717,10 @@ format. So the web admin offers it only for a tuner whose guide passed a check
 - What a check that passed found is remembered in memory under a hash of the
   key, for the last four keys. The next check with the same key downloads
   nothing: it counts the remembered channel numbers against the lineup the tuner
-  has then. A tuner changes its key about every eight hours, so an answer is
-  about that old at most, and never older than 20 hours. A check that failed is
-  not remembered.
+  has then. If a new scan gave that lineup a channel it did not have, the guide
+  is downloaded again, since SiliconDust lists what the tuner found. A tuner
+  changes its key about every eight hours, so an answer is about that old at
+  most, and never older than 20 hours. A check that failed is not remembered.
 - The document of a check that passed is kept with it for ten minutes,
   compressed, up to 8 MiB. One refresh takes it, so a guide added within that
   time is downloaded once for its check and its first refresh. The next refresh

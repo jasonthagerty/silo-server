@@ -28,9 +28,9 @@ const (
 type keptGuide struct {
 	key [sha256.Size]byte
 	at  time.Time
-	// listed holds the numbers of the channels with a program that had not
-	// ended.
-	listed map[string]bool
+	// lineup holds the numbers of the tuner's channels then, and listed those
+	// the guide had a program for that had not ended.
+	lineup, listed map[string]bool
 	// document is nil once a refresh took it or keptGuideFor passed.
 	document []byte
 }
@@ -38,7 +38,9 @@ type keptGuide struct {
 // CheckTunerGuide reads the guide of the tuner with the key auth as a refresh
 // does, and answers for how many channels of its lineup the guide has a
 // program that has not ended. None is livetv.FailureNoChannels. A guide that
-// passed is not downloaded again for a check with the same key.
+// passed is not downloaded again for a check with the same key, unless the
+// lineup has a channel it did not have then: SiliconDust lists what the tuner
+// found in its last scan.
 //
 // One check runs at a time. The wait for another is bounded by that one's ctx.
 func (o *Opener) CheckTunerGuide(ctx context.Context, auth livetv.Secret, lineup []livetv.LineupChannel) (int, error) {
@@ -46,6 +48,11 @@ func (o *Opener) CheckTunerGuide(ctx context.Context, auth livetv.Secret, lineup
 	defer o.checking.Unlock()
 	o.mu.Lock()
 	guide := o.keptGuide(guideKey(auth))
+	if guide != nil && slices.ContainsFunc(lineup, func(channel livetv.LineupChannel) bool { return !guide.lineup[channel.Key] }) {
+		guide.document = nil
+		o.kept = slices.DeleteFunc(o.kept, func(kept *keptGuide) bool { return kept == guide })
+		guide = nil
+	}
 	o.mu.Unlock()
 	known := guide != nil
 	if !known {
@@ -63,7 +70,10 @@ func (o *Opener) CheckTunerGuide(ctx context.Context, auth livetv.Secret, lineup
 		if _, _, err := readTunerGuide(ctx, bytes.NewReader(document), found); err != nil {
 			return 0, err
 		}
-		guide = &keptGuide{key: guideKey(auth), at: now, listed: found.ahead, document: document}
+		guide = &keptGuide{key: guideKey(auth), at: now, lineup: make(map[string]bool, len(lineup)), listed: found.ahead, document: document}
+		for _, channel := range lineup {
+			guide.lineup[channel.Key] = true
+		}
 	}
 	matched := 0
 	for _, channel := range lineup {

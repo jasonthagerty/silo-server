@@ -562,7 +562,10 @@ describe("the sources page", () => {
     );
   });
 
-  it("adds no guide for a tick whose box has gone", async () => {
+  it.each([
+    ["the answer has grown old", 10, 3],
+    ["the tuner was scanned since", 0, 4],
+  ])("adds no guide for a tick whose box has gone: %s", async (_, minutes, channels) => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const tuner = source({ id: "s9", kind: "tuner", name: "Roof" });
     let answer: unknown = found;
@@ -571,7 +574,7 @@ describe("the sources page", () => {
       [CHECK]: () => answer,
       "POST /api/v2/admin/tv/sources/test": () => ({
         ok: true,
-        channel_count: 3,
+        channel_count: channels,
         capacity: 2,
         rejected: [],
         truncated: false,
@@ -591,9 +594,9 @@ describe("the sources page", () => {
     fireEvent.change(field, { target: { value: "http://192.168.1.50" } });
     fireEvent.blur(field);
     fireEvent.click(await dialog.findByRole("checkbox", OWN_GUIDE));
-    // The answer has grown old, and a connection test asks again.
+    // A connection test asks again.
     answer = { available: false, failure: "unreachable", channel_count: 0, matched_count: 0 };
-    vi.setSystemTime(Date.now() + 10 * 60_000);
+    vi.setSystemTime(Date.now() + minutes * 60_000);
     fireEvent.click(dialog.getByRole("button", { name: "Test connection" }));
     expect(await dialog.findByText(/own guide isn’t available right now/)).toBeVisible();
     expect(dialog.queryByRole("checkbox", OWN_GUIDE)).toBeNull();
@@ -642,6 +645,30 @@ describe("the sources page", () => {
       enabled: true,
       tuner_source_id: "t2",
     });
+  });
+
+  it("names the tuner chosen when another guide source takes it", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let guides = [guideSource({ id: "g2", name: "Old guide" })];
+    serve({
+      [CHECK]: () => found,
+      "GET /api/v2/admin/tv/sources": () =>
+        page([
+          source({ id: "t1", kind: "tuner", name: "Roof" }),
+          source({ id: "t2", kind: "tuner", name: "Attic" }),
+        ]),
+      "GET /api/v2/admin/tv/guide-sources": () => page(guides),
+    });
+    open("/admin/live/sources");
+    fireEvent.mouseDown(await screen.findByRole("tab", { name: /^Guides/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Add guide source" }));
+    const dialog = within(await screen.findByRole("dialog"));
+    fireEvent.click(await dialog.findByRole("radio", { name: "Tuner’s own guide" }));
+    expect(await dialog.findByRole("combobox")).toHaveTextContent("Roof");
+    guides = [guideSource({ id: "g3", tuner_source_id: "t1" })];
+    await act(() => vi.advanceTimersByTimeAsync(31_000));
+    expect(await dialog.findByText("Own guide of Roof")).toBeVisible();
+    expect(dialog.queryByText("Own guide of Attic")).toBeNull();
   });
 
   it("asks for a tuner's own guide when its address is replaced, not when the page opens", async () => {

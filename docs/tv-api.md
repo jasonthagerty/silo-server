@@ -2814,9 +2814,9 @@ the configuration a source would be created with. The answer is `200`:
 
 For an HDHomeRun, the server sends the tuner's key to SiliconDust and downloads
 the guide, which can take up to 45 seconds. It remembers a check that passed
-until the tuner changes its key, about every eight hours, and answers the next
-ones from it. It keeps the document in memory for ten minutes, for the guide's
-first refresh. Ask when a form offers the guide and not each time a page is
+until the tuner changes its key, about every eight hours, or has a new channel,
+and answers the next ones from it. It keeps the document in memory for ten
+minutes, for the guide's first refresh. Ask when a form offers the guide and not each time a page is
 shown, and not for a tuner that has a guide source: that downloads its guide
 once more. A `source_id` of a source that is no tuner answers `422`, an unknown
 one `404`, and a `tuner.device_id` another source has `409`.

@@ -112,6 +112,8 @@ export function AddressField({
     (tuner, index) =>
       checks[index]?.data?.available || (value.mode === "tuner" && value.value === tuner.id),
   );
+  // Undefined once another guide source took it.
+  const chosen = guided.find((tuner) => tuner.id === value.value);
   const checking = checks.some((check) => check.isFetching);
   // Not beside a tuner that can be chosen: the line would seem to be about it.
   const unavailable =
@@ -239,7 +241,7 @@ export function AddressField({
       ) : null}
       {value.mode === "tuner" ? (
         <div className="space-y-1.5">
-          {guided.length > 1 ? (
+          {chosen && guided.length > 1 ? (
             <>
               <Label htmlFor={inputId}>{t("web.admin.tv.live.kind.tuner")}</Label>
               <Select value={value.value} onValueChange={(id) => onChange({ ...value, value: id })}>
@@ -257,7 +259,11 @@ export function AddressField({
             </>
           ) : (
             <p className="text-sm">
-              {t("web.admin.tv.live.address.tunerGuide", { name: guided[0]?.name ?? "" })}
+              {chosen ? (
+                t("web.admin.tv.live.address.tunerGuide", { name: chosen.name })
+              ) : (
+                <TunerGuide id={value.value} />
+              )}
             </p>
           )}
           <TvFieldError id={errorId}>{refusal}</TvFieldError>
