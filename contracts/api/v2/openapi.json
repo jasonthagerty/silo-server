@@ -353330,6 +353330,9 @@
       "worker_Started": {
         "additionalProperties": false,
         "properties": {
+          "AC4": {
+            "type": "boolean"
+          },
           "Decision": {
             "$ref": "#/x-silo-worker-protocols/schemas/livetv_Decision"
           },
@@ -353347,6 +353350,7 @@
           "ID",
           "Decision",
           "HEVC",
+          "AC4",
           "TooLarge"
         ],
         "type": "object"
