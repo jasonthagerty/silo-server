@@ -303,8 +303,10 @@ func appendAudio(args []string, plan livetv.RenditionPlan, sourceAudio string) [
 	resample := "aresample=async=1"
 	if sourceAudio == codecAC4 {
 		// At 29.97 frames a second its decoder gives 46034 Hz, for which
-		// FFmpeg would choose AAC at 44.1 kHz.
-		resample += ":osr=48000"
+		// FFmpeg would choose AAC at 44.1 kHz. Its sound can also begin after
+		// the picture (afterPicture), and a first part without any stops a
+		// browser: silence fills the start.
+		resample += ":osr=48000:first_pts=0"
 	}
 	args = append(args,
 		"-c:a", "aac",

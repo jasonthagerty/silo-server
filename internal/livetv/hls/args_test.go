@@ -170,7 +170,7 @@ func TestFFmpegReadsOnForASoundItHasToSee(t *testing.T) {
 // AC-4 decodes at a rate AAC does not have, and FFmpeg left to itself makes it
 // 44.1 kHz. Other sound keeps the rate FFmpeg chooses.
 func TestAC4IsBroughtTo48kHz(t *testing.T) {
-	for codec, want := range map[string]string{codecAC4: "aresample=async=1:osr=48000", codecAC3: "aresample=async=1"} {
+	for codec, want := range map[string]string{codecAC4: "aresample=async=1:osr=48000:first_pts=0", codecAC3: "aresample=async=1"} {
 		plan, err := NewPlanner().Plan(livetv.StreamInfo{VideoCodec: codecH264, AudioCodec: codec})
 		if err != nil {
 			t.Fatalf("%s: %v", codec, err)
